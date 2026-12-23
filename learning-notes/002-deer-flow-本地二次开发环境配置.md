@@ -795,3 +795,181 @@ make dev           # 启动 Gateway(8001) + Frontend(3000) + Nginx(2026)
 - **`config_version` 不要乱改**：当前为 70，与 `config.example.yaml` 一致；升级上游后若版本落后，用 `make config-upgrade` 合并新字段，而不是直接覆盖。
 - **配置加载与启动期字段**：改 `models`、`tools`、`sandbox`、`memory`、`log_level` 等大多通过 `get_app_config()` 按请求重载（`config.yaml` 在 uvicorn reload 的 `.yaml` 监听范围内也会触发重启）；但 `plugins`、`middlewares`、`mcp_tasks`、`scheduler.multi_instance`、`auth.local.throttle_storage` 等启动期字段需要重启 Gateway，且部署多实例时启动门禁会强制校验组合合法性。
 - **验证示例（不产生模型费用的轻量检查）**：`make doctor` 通过后先看 `logs/gateway.log` 确认启动完成；在 UI 里发一句简短问候即可验证模型连通性，无需运行 `make test-live`。
+
+## 补充（2026-12-23）：winget 安装方式、PortableGit/nginx 路径与本机就绪验证
+
+### 一、winget 安装软件方式（Windows）
+
+winget 是 Windows 官方包管理器（Windows 10/11 自带或从 Microsoft Store 安装 "应用安装程序"）。常用命令：
+
+```powershell
+# 搜索软件包（不确定 ID 时先用搜索）
+winget search nginx
+winget search git
+
+# 按精确 ID 安装（-e 精确匹配，--silent 静默安装）
+winget install --id nginxinc.nginx -e --accept-source-agreements --accept-package-agreements
+winget install --id Git.Git -e --accept-source-agreements --accept-package-agreements
+
+# 查看已安装 / 可升级 / 升级 / 卸载
+winget list
+winget list --name nginx
+winget upgrade
+winget upgrade --id nginxinc.nginx -e
+winget uninstall --id nginxinc.nginx -e
+```
+静默/无人值守安装（适用于脚本或自动化部署）：
+如果你希望安装过程全程无提示，可以添加 --silent 和自动接受协议的参数:
+
+```powershell
+winget install -e --id nginxinc.nginx --silent --accept-package-agreements --accept-source-agreements
+```
+指定版本安装：
+如果需要固定使用某个特定版本（例如用于保证团队环境一致），可以这样操作:
+
+```powershell
+winget install -e --id nginxinc.nginx --version 1.31.1
+```
+仅为当前用户安装（无需管理员权限）：
+如果你的账户没有管理员权限，可以尝试加上 --scope user 参数。但请注意，如果某个包未提供用户级安装程序，此命令可能会失败，届时仍需管理员权限。
+
+```powershell
+winget install -e --id nginxinc.nginx --scope user
+```
+注意点：
+
+- 部分包（如 nginx）**winget 安装后不会自动加入 PATH**，也不一定生成命令行 shim。可通过 `winget list --name nginx` 找到包名，再到 `%LOCALAPPDATA%\Microsoft\WinGet\Packages\` 下定位可执行文件，把所在目录加入用户 PATH。
+- 本机 nginx 实际路径：
+  `C:\Users\zhilong.zhang\AppData\Local\Microsoft\WinGet\Packages\nginxinc.nginx_Microsoft.Winget.Source_8wekyb3d8bbwe\nginx-1.31.11`
+  已将该目录加入用户 PATH；验证：
+  ```powershell
+  where.exe nginx
+  nginx -v          # nginx version: nginx/1.31.11
+  ```
+  以后升级 nginx 后目录中的版本号会变化，需要同步更新 PATH。
+- 修改用户 PATH（PowerShell 持久化，不影响系统级 PATH）示例：
+
+```powershell
+$dir = 'C:\Users\zhilong.zhang\AppData\Local\Microsoft\WinGet\Packages\nginxinc.nginx_Microsoft.Winget.Source_8wekyb3d8bbwe\nginx-1.31.11'
+$old = [Environment]::GetEnvironmentVariable('Path', 'User')
+[Environment]::SetEnvironmentVariable('Path', "$dir;$old", 'User')
+# 当前窗口立即生效：
+$env:Path = "$dir;$env:Path"
+```
+
+- PATH 修改对已经打开的终端/IDE 不生效，需要**新开终端**（或重启 IDE）才会继承；在当前窗口可用 `$env:Path = "...;$env:Path"` 临时生效。
+- `winget` 安装需要网络访问 Microsoft 源/GitHub releases，国内网络可能较慢；失败的包可改用官网下载 portable 版（如 PortableGit）手动解压并配置 PATH。
+
+### 二、Git 使用 PortableGit（D:\PortableGit）
+
+本机环境变量里的 conda git 损坏，实际可用的是 PortableGit：
+
+- `D:\PortableGit\cmd\git.exe`（git 命令行入口）
+- `D:\PortableGit\bin\bash.exe`（Git Bash，仓库 `scripts/run-with-git-bash.cmd` 通过 `git.exe` 所在目录向上寻找 `..\bin\bash.exe`，正好匹配）
+- `D:\PortableGit\git-bash.exe` / `git-cmd.exe`（可交互启动的 shell）
+
+修复方法：把 `D:\PortableGit\cmd` 和 `D:\PortableGit\bin` 放到用户 PATH 最前面，让 `git`、`bash` 优先解析到 PortableGit，而不是 conda 下的旧 git/bash：
+
+```powershell
+$gitCmd = 'D:\PortableGit\cmd'
+$gitBin = 'D:\PortableGit\bin'
+$old = [Environment]::GetEnvironmentVariable('Path', 'User')
+$parts = $old -split ';' | Where-Object { $_ -and $_ -notin @($gitCmd, $gitBin) }
+[Environment]::SetEnvironmentVariable('Path', (@($gitCmd, $gitBin) + $parts) -join ';', 'User')
+# 当前窗口临时生效
+$env:Path = "$gitCmd;$gitBin;$env:Path"
+```
+
+验证（输出顺序应为 PortableGit 优先）：
+
+```powershell
+where.exe git     # 第一行应为 D:\PortableGit\cmd\git.exe
+git --version     # git version 2.55.0.windows.3
+where.exe bash    # 第一行应为 D:\PortableGit\bin\bash.exe
+```
+
+这样 `make dev` 内部的 `scripts/run-with-git-bash.cmd` 能找到 Git Bash，pre-commit hook 里的 `bash -c ...` 也能正常执行。无需卸载 conda 里的 git，只要 PATH 顺序正确即可；如果某些工具仍受 conda `Library\mingw64\bin` 干扰，可把该目录从 PATH 中移除或继续前置 PortableGit。
+
+> **本机额外处理（重要）**：Windows 新终端的 PATH 顺序是「系统 PATH + 用户 PATH」，而本机**系统 PATH** 里存在损坏的 `D:\Git\cmd`（`git.exe` 报 `error launching git: %1 Win32`），只改用户 PATH 还不够——新终端里 `git` 仍然先命中它。两种处理方式：
+>
+> 1. （管理员方式，推荐）用管理员身份打开 PowerShell，把 `D:\Git\cmd` 从系统 PATH 移除：
+>    ```powershell
+>    $m = [Environment]::GetEnvironmentVariable('Path','Machine')
+>    $new = ($m -split ';' | Where-Object { $_ -and $_.TrimEnd('\') -ne 'D:\Git\cmd' }) -join ';'
+>    [Environment]::SetEnvironmentVariable('Path', $new, 'Machine')
+>    ```
+> 2. （本机已采用，无需管理员）把损坏的 `D:\Git\cmd\git.exe` 重命名为 `D:\Git\cmd\git.exe.broken-20261223`（之后 `where git` 会跳过它，命中 PortableGit；`D:\Git\bin\bash.exe` 仍然可用）。恢复时把文件名改回 `git.exe` 即可。
+>
+> 处理后模拟全新终端验证：`where git` → `D:\PortableGit\cmd\git.exe`，`git --version` → `git version 2.55.0.windows.3`，`where bash` → `D:\PortableGit\bin\bash.exe`，`scripts\run-with-git-bash.cmd` 输出 `Detected Windows - using Git Bash...`。
+
+### 三、使用当前 Claude Code 会话的模型与 API Key 配置 DeerFlow
+
+当前会话使用的配置（来自环境变量/Claude Code settings）：
+
+- `ANTHROPIC_BASE_URL=https://api.deepseek.com/anthropic`（Claude Code 走 DeepSeek 的 Anthropic 兼容端点）
+- `ANTHROPIC_MODEL=deepseek-v4-flash[1m]`（主/子代理模型）
+- `ANTHROPIC_AUTH_TOKEN` / `OPENAI_API_KEY` 使用同一把 DeepSeek API Key（`sk-...5179`，文档不记录明文密钥）
+
+DeerFlow 的 `PatchedChatDeepSeek` 走的是 DeepSeek 的 OpenAI 兼容 API，因此把 Claude Code 别名去掉 `[1m]` 后缀后对应 DeepSeek 官方模型 ID：
+
+- 通过 `GET https://api.deepseek.com/models` 查询可用模型：`deepseek-flash`、`deepseek-v4-pro`
+- 用当前 key 实测 `https://api.deepseek.com/chat/completions`：`deepseek-v4-flash` 可用（返回 `model=deepseek-flash`），`deepseek-v4-pro` 也可用
+- 所以 `config.yaml` 配置：
+
+```yaml
+models:
+  - name: deepseek-v4-flash
+    display_name: DeepSeek V4 Flash
+    use: deerflow.models.patched_deepseek:PatchedChatDeepSeek
+    model: deepseek-v4-flash
+    api_key: $DEEPSEEK_API_KEY
+    timeout: 600.0
+    max_retries: 2
+    supports_thinking: true
+```
+
+- `.env` 中新增（值不写入文档/不提交）：
+
+```dotenv
+DEEPSEEK_API_KEY=<当前会话的 DeepSeek API Key>
+```
+
+- 说明：Claude Code 的 `ANTHROPIC_BASE_URL` 是 `/anthropic` 端点（Anthropic Messages 协议），而 DeerFlow 的 `PatchedChatDeepSeek` 使用 DeepSeek 原生 OpenAI 兼容端点（默认 `https://api.deepseek.com`），两者共用同一把 API Key；不需要把 `/anthropic` 地址填进 `api_base`。如果需要在 DeerFlow 中使用 pro 模型，可再加一条 `model: deepseek-v4-pro` 的条目。
+
+### 四、本机就绪验证结果（2026-12-23）
+
+完成上述配置后实测：
+
+```text
+make check  → OK All dependencies are installed!
+              Node.js 24.11.0 / pnpm 10.26.2 / uv 0.14.0 / nginx 1.31.11
+make doctor → Status: Ready (2 warning(s))
+              ✓ config.yaml found / version v70 / loadable
+              ✓ models configured (1 model(s))
+              ✓ DEEPSEEK_API_KEY set (model: deepseek-v4-flash)
+              ✓ deerflow installed / Local sandbox / DuckDuckGo web search
+```
+
+`make doctor` 的两个 warning 都是可选的：`web capture configured`（没有配置 `web_capture` 工具）和 `bash compatibility`（LocalSandbox 只提供工作区文件工具，需要 shell 时再切换为 `AioSandboxProvider`，需要 Docker）。
+
+启动冒烟测试（`make dev-daemon`）：
+
+- 端口监听正常：Nginx `2026`、Gateway `8001`、Frontend `3000`
+- `http://127.0.0.1:2026/`、`http://127.0.0.1:8001/health`、`http://127.0.0.1:3000/` 均返回 200
+- `logs/gateway.log` 出现 `Application startup complete`，`logs/frontend.log` 出现 `✓ Ready in ...`
+
+注意：在 Windows 上通过后台方式启动后，`make stop` 有时可能残留 Gateway/Next 子进程（本次实测残留了 `uvicorn` 和 `next` 的 node 进程），如遇端口仍被占用，可手动检查并结束：
+
+```powershell
+Get-NetTCPConnection -State Listen | Where-Object { $_.LocalPort -in 2026,8001,3000 } | Select-Object LocalPort,OwningProcess
+# 确认是对应进程后：
+Stop-Process -Id <OwningProcess> -Force
+```
+
+日常学习建议直接用前台 `make dev`（`Ctrl+C` 停止最干净）。
+
+### 五、下一步
+
+环境已经就绪，可以开始学习：访问 `http://localhost:2026` 首次进入 `/setup` 创建管理员账号 → 登录后选择 `DeepSeek V4 Flash` 模型发消息验证 → 按 [003 速查表](003-deer-flow-AGENTS-中文导航.md) 和之前的学习路线开始读代码/做练习。
+
+补充：本机当前还有未提交的 `backend/pyproject.toml`、`backend/uv.lock`（清华源镜像改动）以及根目录误装的 `node_modules/`、`package.json`、`package-lock.json`；`config.yaml` 与 `.env` 为 gitignore 文件，不会被提交。
