@@ -973,3 +973,80 @@ Stop-Process -Id <OwningProcess> -Force
 环境已经就绪，可以开始学习：访问 `http://localhost:2026` 首次进入 `/setup` 创建管理员账号 → 登录后选择 `DeepSeek V4 Flash` 模型发消息验证 → 按 [003 速查表](003-deer-flow-AGENTS-中文导航.md) 和之前的学习路线开始读代码/做练习。
 
 补充：本机当前还有未提交的 `backend/pyproject.toml`、`backend/uv.lock`（清华源镜像改动）以及根目录误装的 `node_modules/`、`package.json`、`package-lock.json`；`config.yaml` 与 `.env` 为 gitignore 文件，不会被提交。
+
+## 补充（2026-12-23）：IDEA 中从 conda python311 切换为 uv 管理的 backend/.venv
+
+### 核心结论与路径
+
+关键点：**uv 不是一种需要在 IDE 里直接选择的「环境类型」，它只是一个创建和维护普通虚拟环境（`backend\.venv`）的工具**。所以 IDEA 里要选的是这个 venv 里的 Python 解释器，而不是 `uv.exe`。
+
+| 项目 | 路径 |
+| --- | --- |
+| 项目实际使用的解释器（uv 管理的 venv） | `D:\projects\ideaProjects\deer-flow\backend\.venv\Scripts\python.exe`（Python 3.12.9） |
+| uv 可执行文件（当前 PATH 实际命中的新版） | `C:\Users\zhilong.zhang\.conda\envs\python311\Scripts\uv.exe`（uv 0.14.0） |
+| uv 原始安装位置（旧版 0.8.2） | `C:\Users\zhilong.zhang\.local\bin\uv.exe` |
+| 该 venv 内 ruff / pytest | `backend\.venv\Scripts\ruff.exe`、`backend\.venv\Scripts\pytest.exe` |
+
+可以用命令确认当前 uv：
+
+```powershell
+where.exe uv
+(Get-Command uv).Source
+uv --version
+```
+
+`backend\.venv\pyvenv.cfg` 显示它是用 uv 基于 miniconda base（Python 3.12.9）创建的标准 venv，`include-system-site-packages = false`，和 conda 的 `python311` 完全无关。
+
+### 1. IntelliJ IDEA / PyCharm 切换步骤
+
+1. 打开项目根目录 `D:\projects\ideaProjects\deer-flow`。
+2. 打开 **Settings（Ctrl+Alt+S）** → **Project: deer-flow** → **Python Interpreter**（旧版可能是 `Languages & Frameworks` → `Python` → `Python Interpreter`；或 File → Project Structure → SDKs）。
+3. 点击当前解释器旁边的 **Add Interpreter / Add Local Interpreter**。
+4. 选择 **Existing environment** / **Select Existing**（不要选 Create New / Virtualenv Environment 新建）。
+5. Interpreter path 填：
+   ```text
+   D:\projects\ideaProjects\deer-flow\backend\.venv\Scripts\python.exe
+   ```
+   OK → Apply。
+6. 确认项目解释器显示为 `Python 3.12 (.venv)`，状态栏右下角也能看到该解释器。
+7. 验证：打开 IDE 的 Python Console 或新建临时脚本执行：
+   ```python
+   import deerflow, fastapi, uvicorn, pytest
+   print("ok")
+   ```
+   能正常 import 即切换成功。
+
+> 如果你的 JetBrains 版本菜单里有 **uv** 选项：它本质上是让 IDE 调用 `uv.exe` 并指定项目 venv，你可以把 uv 路径填 `C:\Users\zhilong.zhang\.conda\envs\python311\Scripts\uv.exe`，但环境目录仍要指向 `backend\.venv`（或 `backend\pyproject.toml` 对应的现有 venv），不要让它新建到别处。普通使用直接选 Existing environment 最简单、最不容易出错。
+
+### 2. 切换到新的解释器后，顺带检查这些 IDE 配置
+
+- **Sources/Content Root**：
+  - 把 `backend` 设为模块/content root；
+  - Sources Root：`backend\app`、`backend\packages\harness\deerflow`、`backend\packages\extension-api`；
+  - Excluded：`backend\.venv`、`backend\.deer-flow`、`backend\sandbox`。
+- **Run Configuration（Gateway 调试用）**：
+  - Working directory：`backend`
+  - Environment variables：`PYTHONPATH=.`、`PYTHONUTF8=1`、`PYTHONIOENCODING=utf-8`
+  - Python interpreter：选 `backend\.venv\Scripts\python.exe`（或 Module：`uvicorn`，参数按 002 文档配）
+- **pytest**：Settings → Tools → Python Integrated Tools / Testing，默认测试运行器选 pytest，使用项目解释器即可。
+- **Ruff**：Settings → Tools → Ruff，可执行文件填 `backend\.venv\Scripts\ruff.exe`，配置文件使用 `backend\ruff.toml`（或让项目自动识别）。
+- 如果旧的 conda `python311` 解释器还留在项目里的 SDK 列表中，可以在 Python Interpreter 列表里移除它，避免误选。
+
+### 3. 终端里怎么用
+
+- IDE 里切换解释器只影响编辑器补全、运行配置和 IDE 内置终端。命令行仍然照常：
+  - 在 `backend` 目录内：直接 `uv run pytest ...`（自动使用 `backend\.venv`）；
+  - 在仓库根目录：`uv run --no-sync --project backend python ...`；
+  - `make dev` / `make test` 等仓库脚本本来就走 `uv run` / `uv sync`，不依赖你 IDE 的解释器。
+- 不需要再 `conda activate`；`uv` 自己会选中 `backend\.venv`（由 `backend\.pyproject.toml` / `uv.lock` / `.venv` 决定）。
+
+如果切换后 IDE 显示包未解析，执行一次 **Invalidate Caches / Restart** 或重新指定一次解释器即可；底层环境本身已经验证 `deerflow`、`fastapi`、`uvicorn`、`pytest`、`ruff` 都可用。
+
+### 补充说明
+
+- **uv 与 venv 的关系**：`uv sync` 在 `backend/` 下依据 `pyproject.toml` + `uv.lock` 创建/同步 `backend/.venv`；IDE 选的就是这个标准 venv 的 `python.exe`。`uv.exe` 本身只是包管理/命令运行器，不是 Python 解释器，不能作为 Interpreter 填入。
+- **为什么找不到「uv 安装路径」**：本机有两份 uv：`C:\Users\zhilong.zhang\.local\bin\uv.exe` 是早期独立安装的 0.8.2；后来在 conda `python311` 中用 pip 升级安装了 0.14.0 到 `...\.conda\envs\python311\Scripts\uv.exe`，当前 PATH 优先命中新版。两者都可以用来管理项目，但建议固定使用 0.14.0（`where.exe uv` 第一行）。IDE 切换解释器并不需要用到 uv 路径。
+- **`.venv` 的来源**：该 venv 由 uv 0.8.2 基于 `D:\ProgramData\miniconda3` 的 Python 3.12.9 创建（`pyvenv.cfg` 可见 `uv = 0.8.2`、`home = D:\ProgramData\miniconda3`），之后 `uv sync`/`uv run` 始终复用它；不需要重新 `uv venv`，否则可能丢失已装 extras。
+- **何时需要重新同步环境**：改了 `backend/pyproject.toml` 或 `uv.lock`、切换 extras（如 `--extra browser`）后，在 `backend` 下执行 `uv sync --locked`；IDE 解释器路径不变。若遇到包未解析，先确认 IDE 选的是 `backend\.venv\Scripts\python.exe`，再重启 IDE / 清除缓存。
+- **运行配置与调试**：IDEA 的 Python Run Configuration 里不要选「Use SDK of module」之外的 conda SDK；Gateway 调试用 `backend\debug.py` 或 uvicorn module，务必把 Working Directory 设为 `backend` 并带 `PYTHONPATH=.`，否则相对配置路径解析会出错。
+- **Windows 注意**：路径中 `Scripts\python.exe` 大小写通常无影响；选文件时如果 IDE 隐藏了 `.venv` 目录，可直接在路径框粘贴完整路径或右键「选择其他」手动输入。
