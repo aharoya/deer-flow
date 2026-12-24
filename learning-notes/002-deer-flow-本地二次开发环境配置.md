@@ -11,7 +11,7 @@
 | [`backend/app/`](../backend/app/) | Gateway（FastAPI）与 IM channels，导入名 `app.*` | Python / uv |
 | [`frontend/`](../frontend/) | Next.js 前端 | Node / pnpm |
 | [`docker/`](../docker/)、[`deploy/helm/`](../deploy/helm/) | Compose、nginx、provisioner、Helm | Docker |
-| [`skills/public/`](../skills/public/)、[`skills/custom/`](../skills/custom/) | 技能 | — |
+| [`skills/public/`](../skills/public/)、`skills/custom/` | 技能 | — |
 | [`contracts/`](../contracts/) | 跨组件 JSON 契约 | — |
 
 服务拓扑（本地开发）：
