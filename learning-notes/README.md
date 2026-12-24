@@ -4,6 +4,9 @@
 
 | 编号 | 笔记 | 内容摘要 |
 | --- | --- | --- |
+| 017 | [017 - 评测集、Middleware/Guardrail 与项目 README/面试链路图](017-评测集与middleware-guardrail及项目README链路图.md) | 20 条政策/问数/无覆盖/缺参/失败评测样例与 6 项指标；`AllowlistProvider`/自定义只读 Guardrail、最小审计 Middleware；项目 README 模板；面试链路图、90 秒讲解稿与追问回答；第 11–14 天执行清单 |
+| 016 | [016 - 百炼 Knowledge Provider 与“政策问答”Vertical Slice](016-百炼provider与政策问答vertical-slice.md) | 百炼单库 Retrieve 接口字段/响应/约束；完整 `deerflow-extension-bailian` provider 代码与 MockTransport 单测；`knowledge_search` 接入配置；`pv-policy-qa` SKILL.md；端到端验证、验收清单、排错与自测题 |
+| 015 | [015 - MCP 与 Subagents 概览与实验](015-mcp与subagents概览与实验.md) | MCP 配置/传输/FastMCP 最小 server/`tool_search`/凭据与缓存；`task` 与 `batch_task` 参数、内置与自定义 subagent、隔离/并发/验收检查；实验步骤、常见坑与自测题 |
 | 014 | [014 - Tools 与 Skills 实战：经营问数/政策工具 + 光伏业务问答 Skill](014-tools与skills实战-经营问数与政策工具及Skill.md) | Tools 调用链与 `get_available_tools` 装配；config/Plugin ModelTool/MCP 对比；`ModelTool` schema、输入输出/超时限制、`ToolContext`；完整插件代码（`pv_stats_query`、`policy_fetch_recent`）；`pv-business-qa` SKILL.md 规范与校验；安装/配置/测试/常见坑与自测题 |
 | 013 | [013 - DeerFlow 不同启动模式下的 Nginx 配置生成脚本与配置文件详解](013-nginx配置生成脚本与配置文件详解.md) | Nginx 基础概念（server/location/upstream/map/proxy/SSE/WebSocket/prefix）；`make dev/start/nginx/stop`、Docker Compose、`make dev-multi`、Helm 各自使用哪份配置；`nginx-local-conf.sh`、`nginx.sh`、`serve.sh`、`dev_multi_instance.py::render_nginx_conf` 逐段解读；`nginx.local.conf` 与 `nginx.conf` 逐块解释、差异对比、排查表与自测题 |
 | 012 | [012 - DeerFlow Agent Runtime 与一次完整 Run 链路（前后端走读版）](012-deerflow-agent-runtime与一次完整run链路.md) | 从 InputBox/ChatPage/useThreadStream/SDK 到 Nginx、Gateway stream_run、start_run_reporting_reuse、RunManager、worker.run_agent、assemble_lead_agent、middleware 链、create_agent、StreamBridge/SSE、前端状态合并与渲染的完整链路；断点清单、阅读顺序、自测题与源码索引 |
