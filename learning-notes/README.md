@@ -4,11 +4,14 @@
 
 | 编号 | 笔记 | 内容摘要 |
 | --- | --- | --- |
+| 011 | [011 - Python 基础：包、`__init__.py` 与 re-export](011-python基础-包与__init__的re-export.md) | `__init__.py` 包入口与 re-export 含义；不是复制而是别名；`__all__` 作用；为什么要 re-export；模块/包/命名空间与导入缓存；相对导入与常见误区；以 `deerflow.knowledge` 为例的可运行验证 |
+| 010 | [010 - knowledge 包其余脚本详解：providers.py / tools.py / sources.py](010-deerflow-knowledge其余脚本详解-providers-tools-sources.md) | 文首「脚本作用与整体设计意图」（各层定位、为什么拆文件、设计原则）；`providers.py`（能力投影/交集、Provider 解析、scope 校验、search_provider 不降级）；`tools.py`（三个 StructuredTool、runtime scope/身份、错误脱敏）；`sources.py`（content/artifact 配对、format_result 预算、layout 重投影、prune/forward/来源回收）；可运行端到端示例与测试清单 |
+| 009 | [009 - DeerFlow 知识检索契约 contract.py 与 Python Protocol 详解](009-deerflow知识检索契约contract与Protocol详解.md) | 文首面试速览总结；`KnowledgeCapabilities` / `KnowledgeSource` / `RetrievalHit` / `RetrievalResult` / `KnowledgeRequestContext` / 目录分页与各 Provider Protocol；Pydantic `BaseModel` / `Field` 用法与可运行示例；`typing.Protocol` 与 `ABC` 对比、语法细节与常见坑；对照源码核对与可运行验证代码 |
 | 008 | [008 - RAGFlow 与 LightRAG 知识库接入实现详解](008-ragflow与lightrag知识库接入实现详解.md) | 从零讲解 RAGFlow / LightRAG 接入实现（HTTP 接口、配置、结果规范化、引用、scope、错误处理、排错）；示例定位、provider/tool 区别、扩展 install/加载机制、百炼扩展放置与完整补充、WeKnora 扩展示例 |
 | 007 | [007 - DeerFlow Knowledge / RAG 体系与阿里云百炼知识库接入（核对版）](007-deerflow-knowledge-rag与百炼知识库接入.md) | DeerFlow knowledge 契约与 DeerMem 核对；知识库与 RAG 区别；阿里云百炼 Knowledge API / OpenAPI / MCP 真实接口核对；bailian provider 设计；Harness 接检索不接问答、公司统一 DeerFlow 入口方案 |
 | 006 | [006 - 光伏/电力交易 AI 业务助手：接口说明、需求明细与 DeerFlow 落地方案](006-光伏AI业务助手落地方案.md) | 经营问数/政策爬虫接口说明；六模块 AI 需求；基于 DeerFlow 的分期落地方案；售后考核指标日清分析与企微推送（定时任务 + HTML 截图 + webhook）；待确认清单与风险 |
 | 005 | [005 - DeerFlow Auth 与 OIDC 配置详解](005-deer-flow-auth与OIDC配置详解.md) | Auth 基础（认证/授权、Cookie/JWT、OAuth2/OIDC）；DeerFlow 认证设计与 `config.yaml` 全量字段；OIDC 流程；公司 trina SSO 接入与排错；自测题与答案 |
-| 004 | [004 - DeerFlow 学习计划：从资深 Agent 开发者视角掌握项目](004-deer-flow-资深agent开发者学习计划.md) | 能力目标；模块地图与设计思路；一次对话完整调用链路；测试体系、生产部署、第三方认证、特殊场景二次开发；六周排期、自测题与参考索引 |
+| 004 | [004 - DeerFlow 学习计划：从资深 Agent 开发者视角掌握项目](004-deer-flow-资深agent开发者学习计划.md) | 能力目标；模块地图与设计思路；一次对话完整调用链路；测试体系、生产部署、第三方认证、特殊场景二次开发；六周排期、自测题与参考索引；补充知识库/Auth 之后的学习路线与四周节奏 |
 | 003 | [003 - DeerFlow AGENTS.md 中文速查表（65 篇导航）](003-deer-flow-AGENTS-中文导航.md) | 全部 65 个 `AGENTS.md` 的中文导航与关键约束速记；按任务快速定位；跨模块红线与验证命令 |
 | 002 | [002 - DeerFlow 本地二次开发环境配置指南](002-deer-flow-本地二次开发环境配置.md) | Windows + miniconda + uv 环境配置；uv 镜像与 `--locked` 问题；启动/热重载/二次开发能力清单；winget/PortableGit/DeepSeek 配置；IDEA 切换 uv 解释器；知识库问答补充 |
 | 001 | [001 - Makefile 入门与实战（以 deer-flow 为例）](001-makefile-入门与实战.md) | Make 安装、概念、变量/自动变量/模式规则/函数/条件；可运行示例；Windows 注意事项；deer-flow Makefile 解读；练习建议 |

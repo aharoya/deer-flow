@@ -512,3 +512,163 @@ auth:
 | 测试/CI | [backend/tests/AGENTS.md](../backend/tests/AGENTS.md)、[CONTRIBUTING.md](../CONTRIBUTING.md)、[.github/workflows/](../.github/workflows/) |
 | 可观测 | [docs/guide/observability.md](../docs/guide/observability.md)、[backend/docs/TUI.md](../backend/docs/TUI.md)、[docs/guide/tui.md](../docs/guide/tui.md) |
 | 学习配套 | [001 Makefile](001-makefile-入门与实战.md)、[002 本地环境配置](002-deer-flow-本地二次开发环境配置.md)、[003 AGENTS.md 中文导航](003-deer-flow-AGENTS-中文导航.md) |
+
+---
+
+## 补充（2026-12-24）：知识库/Auth 之后的后续学习路线与四周节奏
+
+> 背景：已经完成本地环境搭建、项目整体架构/运行链路/测试/部署、Auth 配置与 OIDC 公司桥接、Knowledge/RAG 与百炼知识库接入方案的学习；对知识库和公司认证已掌握“如何配置、如何抉择、扩展机制大致怎么工作”，但两部分源码尚未系统深读。
+
+关于知识库和公司认证，接下来建议做两件事：
+
+1. **对这两部分源码做“够用即可”的针对性深读**（不用逐行通读，目标是能定位、能改、能排错、能讲清设计）；
+2. **把主要精力转到 Agent 核心运行链**：runtime / agent 组装 / middleware / tools / subagents / 上下文与记忆 / 流式与持久化。这是转行 Agent 开发最核心、面试最常问、也最能拉开差距的部分。
+
+### 一、知识库和 Auth 的源码要不要深读？要，但按目标读
+
+#### 1. 知识库源码：重点读“契约 → 解析 → 工具 → 证据/引用 + 扩展加载”
+
+建议阅读顺序：
+
+| 顺序 | 文件/目录 | 要掌握的内容 |
+| --- | --- | --- |
+| 1 | `knowledge/contract.py` | `KnowledgeCapabilities`、`KnowledgeSource`、`RetrievalHit`、`RetrievalResult`、各 Provider Protocol（详见 [009 笔记](009-deerflow知识检索契约contract与Protocol详解.md)） |
+| 2 | `knowledge/providers.py` | 能力投影、`validate_provider`、`resolve_knowledge_provider`、`search_provider`、scope 能力校验 |
+| 3 | `knowledge/tools.py` | Agent 入口 `knowledge_search_tool`，运行时如何取 scope、调用 provider、包装错误 |
+| 4 | `knowledge/sources.py` | 证据校验、`format_result`、citation 链接、预算裁剪、artifact |
+| 5 | `knowledge_scope.py` + `app/gateway/routers/knowledge.py` + `knowledge_scope_admission.py` | 前端选库 scope 如何产生、校验、下发与恢复 |
+| 6 | `extensions/registry.py` + `extensions/loader.py` + `extensions/manager.py` | `registry.knowledge_provider` 如何注册、扩展如何被安装/加载/回滚 |
+| 7 | `community/ragflow/`、`community/lightrag/` | 两个内置适配器如何做请求、配置、scope、规范化、引用、错误处理（作为完整参考） |
+| 8 | `examples/deerflow-extension-weknora/` | 完整扩展 provider 的工程结构、权限绑定、测试方式 |
+| 9 | 相关测试 | 跑一下：`cd backend && python -m pytest tests -q -k "ragflow or lightrag or knowledge"` |
+
+**验收标准（能做到就算过关）：**
+
+- 从零写一个 search-only 的 `RetrievalProvider` 扩展并能通过 `check_extension.py` 安装；
+- 能解释为什么 `KnowledgeSource.excerpt` 必须等于返回文本、为什么 scope 不可访问不能退化全库；
+- 能定位 citation 不显示、选库不出现、扩展未加载这三类问题；
+- 能讲清 RAGFlow（legacy tool + provider 兼容）和 LightRAG（tool-only）为什么不同。
+
+**实操练习（最佳方式）：** 直接动手把 `deerflow-extension-bailian` 的 search-only 版本写出来（MockTransport 单测 + 本地 install + 用百炼真实检索接口验证），这比看更多代码更有价值。
+
+#### 2. Auth 源码：围绕“一次登录 + 一次请求”两条线读
+
+**登录线（OIDC）：**
+
+- `app/gateway/routers/auth.py`：`/providers`、`/oauth/{provider}`、`/callback/{provider}`、`/login/local`、`/setup-status`、`/initialize`
+- `app/gateway/auth/oidc.py`：discovery、authorization URL、token exchange、ID Token 验签、userinfo `sub` 校验
+- `app/gateway/auth/oidc_state.py`：签名 state cookie（state/nonce/PKCE/next）
+- `app/gateway/auth/user_provisioning.py`：`(provider, sub)` 查找、`email_verified`、域限制、409 邮箱冲突、`admin_emails`
+- `app/gateway/auth/jwt.py`、`session_cookie.py`：DeerFlow 自己的会话 JWT/Cookie
+
+**请求线（每次 API 请求）：**
+
+- `app/gateway/auth_middleware.py`：fail-closed 白名单、JWT 验证、`token_version`、写入 `request.state` 与用户 ContextVar
+- `app/gateway/csrf_middleware.py`：Double Submit Cookie + Origin 校验
+- `app/gateway/authz.py`：路由/模型/技能/沙箱权限统一判定
+- `app/gateway/auth/pat.py`：Personal Access Token 与 allowlist
+- `internal_auth.py`：Internal Auth（`X-DeerFlow-Internal-Token` + owner）
+- `app/gateway/auth/` 下 `local_provider.py`、`password.py`、`login_throttle.py`
+
+**验收标准：**
+
+- 能画出「浏览器 → nginx → 路由 → AuthMiddleware → CSRFMiddleware → ContextVar → repository/文件隔离」的时序；
+- 能解释无效 Bearer 为什么不回退 cookie、为什么 OIDC 不能按邮箱自动关联、`token_version` 的作用；
+- 能排查 401 / 403 / 409 / `sso_failed` / CSRF 失败；
+- 跑通 `cd backend && python -m pytest tests -q -k "auth or oidc or csrf or login"`，并用 Keycloak 或公司桥接做过一遍登录。
+
+> 不需要通读整个 `app/gateway/auth` 每个函数，但上面这些核心文件要能对着代码讲清楚；`docs/AUTH_DESIGN.md` / `SSO.md` 作为对照。
+
+**建议时间：** 知识库源码 1–2 天，Auth 源码 1–2 天（你现在已有文档基础，主要是把文档映射回代码并做实验）。
+
+---
+
+### 二、接下来学什么：优先补 Agent 核心运行链
+
+知识库和认证是“外设/治理”；真正决定你能否做 Agent 开发的是下面这条主线。按优先级：
+
+#### 第 1 优先级：Agent Runtime 与一次 Run 的生命周期
+
+目标：能画出并讲清一次对话从 Gateway 到模型、再到 SSE 的完整执行，并能改运行时行为。
+
+阅读顺序：
+
+1. `backend/docs/ARCHITECTURE.md`、`docs/ARCHITECTURE.md`（回顾）
+2. `app/gateway/routers/thread_runs.py` / `runs.py`：run 创建、流式、等待、取消、输入、幂等
+3. `runtime/runs/manager.py`：准入、`reserve_thread_operation`、lease/owner、取消/恢复
+4. `runtime/runs/worker.py`：`run_agent`、RunContext、组装 agent、`graph.astream`、终态提交/清理
+5. `runtime/stream_bridge/`、`runtime/events/`、`runtime/journal.py`：事件契约、重放/gap、内存/Redis 桥
+6. `runtime/checkpointer/`、`thread_state.py`：checkpoint、分支/regenerate、ThreadState reducer
+7. `agents/lead_agent/agent.py`（`make_lead_agent` / `assemble_lead_agent`）、`prompt.py`
+8. `agents/middlewares/`：middleware 链顺序与职责
+9. 相关测试：`tests -k "run or stream or checkpoint or run_manager or worker"`
+
+**实验：**
+
+- 抓一次 SSE，对照 `RUN_EVENT_STREAM.md` 列出事件顺序；
+- 用 `backend/debug.py` 在 `run_agent`、middleware、`create_chat_model` 打断点；
+- 取消 run、刷新断线重连，观察 `cancel`、gap/replay、终态清理；
+- 读「一个线程一个写者」「lease fence」相关测试，尝试写一个小的回归测试或修一个小问题。
+
+#### 第 2 优先级：Middleware 与上下文工程
+
+- `agents/middlewares/AGENTS.md`、`backend/docs/middleware-execution-flow.md`、`summarization.md`、`GUARDRAILS.md`、`LOOP_DETECTION.md`
+- 逐个看：输入净化、动态上下文/记忆注入、Summarization、HITL/工具审批、错误处理/重试、TodoList、Title、ViewImage、Clarification
+- **实验**：用 `extensions.middlewares` 或扩展写一个简单 middleware（例如记录 tool call 耗时/加一条安全规则），跑单测并观察顺序影响；理解「为什么输入净化必须最外层」「重试为什么重入内部 wrapper」。
+
+#### 第 3 优先级：Tools / Skills / MCP / Subagents / Sandbox
+
+这些是把 Agent “落到真实业务”的关键，也和你的光伏项目直接相关：
+
+- **Tools**：`tools/AGENTS.md`、`get_available_tools`、工具装配、`tool_search`/deferred schema、工具权限/approval
+- **Skills**：`skills/AGENTS.md`、`SKILL.md` 加载/扫描/版本/技能脚本；写一个自定义 Skill
+- **MCP**：`mcp/AGENTS.md`、会话池、凭据/OAuth、durable MCP tasks；接一个 MCP server 实验
+- **Subagents**：`subagents/AGENTS.md`、`task` vs `batch_task`、验收检查（acceptance_checks）、父子 scope 继承
+- **Sandbox**：`sandbox/AGENTS.md`、虚拟路径映射、lease、环境清洗；对比 LocalSandbox vs AioSandbox
+- **实验**：写一个基于扩展的 tool（如把你的经营问数接口接进来），做一次 subagent 并行调用，观察 SSE 和验收结果。
+
+#### 第 4 优先级：Memory / 上下文压缩 / Task Continuity
+
+- `agents/memory/AGENTS.md`、`docs/guide/memory.md`、`docs/guide/context.md`、`backend/docs/summarization.md`
+- DeerMem 存储/检索/注入，`DynamicContextMiddleware`，压缩时机，`task_continuity` 的历史检索与偏移语义
+- **实验**：多轮长对话观察压缩触发，检查 `.deer-flow` 下 facts/memory 文件；写测试验证 `injection_enabled: false` 的边界。
+
+#### 第 5 优先级：Persistence / 流式多实例 / 生产部署
+
+- `persistence/AGENTS.md`、`migrations/AGENTS.md`、`config/AGENTS.md`
+- `docs/guide/deployment.md`、`docs/guide/configuration.md`、`backend/docs/CONFIGURATION.md`
+- PostgreSQL/Redis stream bridge、run_events/心跳/多实例、`make dev-multi`
+- **实验**：本地 `make dev-multi`（装 Docker 后）验证跨实例行为；写一份部署/备份检查清单。
+
+#### 第 6 优先级：Frontend 与全链路集成
+
+- `frontend/src/AGENTS.md`、`core/threads/hooks.ts`、`core/api/api-client.ts`、`core/threads/stream-state.ts`、`components/workspace/AGENTS.md`
+- 重点：thread 双身份、SSE 流消费、stream gap 重连、消息合并、消息渲染
+- 若面向简历可做一个「新增前端面板/插件页面」小改动，配合扩展开发。
+
+#### 第 7 优先级：测试、评测与可观测性
+
+- `backend/tests/AGENTS.md`、`CONTRIBUTING.md`、`.github/workflows/`
+- `docs/guide/observability.md`：`X-Trace-Id`、Langfuse/LangSmith、日志
+- **实验**：为你改的功能补回归测试（走生产路径、用 MockTransport/受控时钟、不 sleep）；建黄金评测集，记录指标。
+
+---
+
+### 三、建议的四周节奏（接在当前进度后）
+
+| 周次 | 重点 | 产出 |
+| --- | --- | --- |
+| 第 1 周 | 补知识库源码 + 写 `bailian` provider（search-only，MockTransport 测试、安装、引用验证） | 可运行的 `deerflow-extension-bailian` + 测试 |
+| 第 2 周 | 补 Auth 源码（登录线 + 请求线）+ 跑相关测试/Keycloak 或公司桥接复现 | Auth 时序图 + 排错清单 |
+| 第 3 周 | Runtime / Run 生命周期 / middleware 深读 + 一个小的运行时测试或修复 | 调用链路＋事件流笔记、一个小改动 |
+| 第 4 周 | Tools/Skills/Subagents/Sandbox + 把经营问数/政策爬虫接成扩展工具 | 业务工具打通，形成简历项目的第一个完整 vertical slice |
+
+之后进入 006 业务落地（政策问答 + 问数 → 商机评估），边做边补评测、部署与前端。
+
+---
+
+### 四、一句话总结
+
+- **知识库和 Auth 要深读，但按“契约/流程/测试”读，目标是自己能写 provider、能排认证故障，不用逐行背源码；**
+- **接下来最重要的是 Runtime/Agent 组装/Middleware 这条 Agent 核心链路**，其次 Tools/Skills/MCP/Subagents/Sandbox、Memory/上下文、持久化与流式、前端集成、测试评测；
+- 学习方式继续保持「读一点 → 改一点 → 写测试 → 记笔记 → 做业务 demo」，避免只看不写。
