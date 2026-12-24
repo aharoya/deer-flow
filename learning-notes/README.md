@@ -4,6 +4,8 @@
 
 | 编号 | 笔记 | 内容摘要 |
 | --- | --- | --- |
+| 013 | [013 - DeerFlow 不同启动模式下的 Nginx 配置生成脚本与配置文件详解](013-nginx配置生成脚本与配置文件详解.md) | Nginx 基础概念（server/location/upstream/map/proxy/SSE/WebSocket/prefix）；`make dev/start/nginx/stop`、Docker Compose、`make dev-multi`、Helm 各自使用哪份配置；`nginx-local-conf.sh`、`nginx.sh`、`serve.sh`、`dev_multi_instance.py::render_nginx_conf` 逐段解读；`nginx.local.conf` 与 `nginx.conf` 逐块解释、差异对比、排查表与自测题 |
+| 012 | [012 - DeerFlow Agent Runtime 与一次完整 Run 链路（前后端走读版）](012-deerflow-agent-runtime与一次完整run链路.md) | 从 InputBox/ChatPage/useThreadStream/SDK 到 Nginx、Gateway stream_run、start_run_reporting_reuse、RunManager、worker.run_agent、assemble_lead_agent、middleware 链、create_agent、StreamBridge/SSE、前端状态合并与渲染的完整链路；断点清单、阅读顺序、自测题与源码索引 |
 | 011 | [011 - Python 基础：包、`__init__.py` 与 re-export](011-python基础-包与__init__的re-export.md) | `__init__.py` 包入口与 re-export 含义；不是复制而是别名；`__all__` 作用；为什么要 re-export；模块/包/命名空间与导入缓存；相对导入与常见误区；以 `deerflow.knowledge` 为例的可运行验证 |
 | 010 | [010 - knowledge 包其余脚本详解：providers.py / tools.py / sources.py](010-deerflow-knowledge其余脚本详解-providers-tools-sources.md) | 文首「脚本作用与整体设计意图」（各层定位、为什么拆文件、设计原则）；`providers.py`（能力投影/交集、Provider 解析、scope 校验、search_provider 不降级）；`tools.py`（三个 StructuredTool、runtime scope/身份、错误脱敏）；`sources.py`（content/artifact 配对、format_result 预算、layout 重投影、prune/forward/来源回收）；可运行端到端示例与测试清单 |
 | 009 | [009 - DeerFlow 知识检索契约 contract.py 与 Python Protocol 详解](009-deerflow知识检索契约contract与Protocol详解.md) | 文首面试速览总结；`KnowledgeCapabilities` / `KnowledgeSource` / `RetrievalHit` / `RetrievalResult` / `KnowledgeRequestContext` / 目录分页与各 Provider Protocol；Pydantic `BaseModel` / `Field` 用法与可运行示例；`typing.Protocol` 与 `ABC` 对比、语法细节与常见坑；对照源码核对与可运行验证代码 |
