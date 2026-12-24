@@ -1000,3 +1000,112 @@ DASHSCOPE_API_KEY=<百炼 API Key>
 - 为何 harness 接检索接口而非问答接口、公司统一 DeerFlow 入口方案 → 007 补充（2026-12-24）
 - RAGFlow / LightRAG 配置与 HTTP/格式化/scope 全流程 → 本文第 2、3 节
 - 扩展 install/加载、provider/tool 区别、示例定位 → 本文第 7 节与本节
+
+---
+
+## 9. 补充（2026-12-24）：WeKnora 知识库扩展示例
+
+### 9.1 定位：外部知识库 + 官方扩展示例，不是核心内置
+
+- **WeKnora** 是外部开源知识库（腾讯开源），需要独立部署服务并完成文档入库/索引，不是 DeerFlow 的一部分；
+- `examples/deerflow-extension-weknora/` 是 DeerFlow 官方提供的 **WeKnora 只读接入扩展示例**，也是当前**最完整、最适合作为真实 provider 开发参考的扩展范本**；
+- 它**不是内置实现**：不像 RAGFlow/LightRAG 那样写在 `deerflow.community` 里，需要通过 `make extension-install` 安装为扩展后在 `config.yaml` 的 `plugins:` 中启用；
+- 当前本机尚未安装/启用 WeKnora（`config.yaml` 没有对应的 `plugins:` 条目）。
+
+### 9.2 与其它知识库实现的定位对照
+
+| 类别 | 知识库 | 位置 | 启用方式 | 形态 |
+| --- | --- | --- | --- | --- |
+| 核心内置 | **RAGFlow**、**LightRAG** | `backend/packages/harness/deerflow/community/ragflow`、`community/lightrag` | `config.yaml` 的 `tools[].use` | 内置工具/适配器，不需要扩展安装 |
+| 扩展示例（完整 provider） | **WeKnora** | `examples/deerflow-extension-weknora/` | `make extension-install` + `plugins:` + `tools[].provider: weknora` | 完整六种只读操作 + scope/权限 |
+| 扩展示例（关系检索） | LightRAG 实体关系检索 | `examples/deerflow-extension-lightrag/` | 扩展安装 | 提供 `relations_search` 能力 |
+| 最小演示 | Synthetic 合成知识库 | `examples/deerflow-extension-knowledge/` | 扩展安装 | 仅演示契约，无真实服务 |
+| 其他知识示例 | `knowledge-center` / `knowledge-management` / `knowledge-platform` / `retrieval` 等 | `examples/` 下 | 各自 README | 前端/管理/工具示例，不是通用检索 provider 模板 |
+
+### 9.3 WeKnora 扩展示例的内容
+
+| 文件 | 作用 |
+| --- | --- |
+| `provider.py`（约 18KB） | 实现完整只读 provider 契约：`search`、`search_scoped`、`catalog`、`documents`，并声明 `search`/`sources`/`catalog`/`documents`/`dataset_filter`/`document_filter` 能力 |
+| `config.py` | 严格 Pydantic 配置校验：`spaces`（1–20 个连接）、`timeout`、`match_count`；每个 space 含 `base_url`、`tenant_id`、`api_key_env`、`access_mode`、`user_ids`/`agent_names`/`knowledge_base_ids` 等 |
+| `__init__.py` | `@extension(api="0.2.7", name="weknora")` + `registry.knowledge_provider("weknora", WeKnoraProvider(...))` |
+| `deerflow-extension.json` | Capability Center 展示信息 |
+| `README.md` / `VALIDATION.md` / `AGENTS.md` | 配置说明、按 WeKnora v0.8.3 的验证记录、开发规则 |
+
+实现要点：
+
+- **API 映射**按 **WeKnora v0.8.3**（commit `3e22822c1d2397be730c458c7539d0eb8c113a24`）核对过；使用其他版本需要重新验证接口兼容性；
+- **访问控制**：
+  - `access_mode: users`（默认）：必须显式配置 `user_ids`（精确的 DeerFlow 用户 ID，不支持通配符）；可按 `agent_names` 限定可执行的 Agent（含子代理名），按 `knowledge_base_ids` 限定知识库范围；`user_ids` 缺失/为空会拒绝，不会放开访问；
+  - `access_mode: authenticated`：面向所有已认证用户共享该连接（必须省略 `user_ids`）；用于动态用户共享检索；
+  - `base_url` 禁止含凭据/query/fragment；每个 `(base_url, tenant_id)` 只能配置一次；
+  - 支持多个 workspace/tenant：`spaces` 中每个连接单独配置凭据环境变量与用户绑定。
+- **引用与选库**：复用 DeerFlow 通用 `knowledge_search` 工具、前端范围选择器、共享 citation 校验、证据预算、子代理/历史回放；返回来源包含真实标题、摘录、知识库名，不伪造页码或 URL；
+- **只读**：文档入库/索引/管理留在 WeKnora 侧，DeerFlow 不提供写操作。
+
+### 9.4 配置与安装示例
+
+```yaml
+plugins:
+  - use: deerflow_extension_weknora:install
+    enabled: true
+    required: true
+    config:
+      timeout: 30
+      match_count: 8
+      spaces:
+        - base_url: https://weknora.example.com
+          tenant_id: "42"
+          api_key_env: WEKNORA_API_KEY
+          user_ids: ["YOUR_DEERFLOW_USER_ID"]
+          # 可选：精确限制执行的 Agent（含允许的子代理名）；省略表示该空间的显式用户允许所有 Agent
+          agent_names: ["lead_agent", "researcher"]
+          # 可选：operator 范围限制；省略表示该连接可见的知识库；空列表非法
+          knowledge_base_ids: ["YOUR_WEKNORA_KB_ID"]
+          # 共享给所有已认证用户时改用：
+          # access_mode: authenticated
+          # （此时不要设置 user_ids）
+
+knowledge_base:
+  enabled: true
+  scope_selection_enabled: true
+
+tool_groups:
+  - name: knowledge
+
+tools:
+  - name: knowledge_search
+    group: knowledge
+    use: deerflow.knowledge.tools:knowledge_search_tool
+    provider: weknora
+```
+
+`.env`：
+
+```dotenv
+WEKNORA_API_KEY=<WeKnora API Key>
+```
+
+安装与验证：
+
+```bash
+cd D:\projects\ideaProjects\deer-flow
+make extension-install SOURCE=D:\projects\ideaProjects\deer-flow\examples\deerflow-extension-weknora
+make extension-list
+# 重启 Gateway
+make stop && make dev
+```
+
+在对话中通过范围选择器选择知识库（可选文件），提问并检查引用是否显示标题、摘录、知识库名。
+
+> 参考：`examples/deerflow-extension-weknora/README.md` 还包含 Wiki 搜索（`GET /api/v1/knowledgebase/{kb_id}/wiki/search?q=...&limit=...`）等配置说明；如果项目里已有其他 `knowledge_search` 条目（如 RAGFlow/LightRAG），应**替换**为同一 name 的条目，不要新增第二个同名工具。
+
+### 9.5 对百炼接入的借鉴意义
+
+- 如果公司使用 **WeKnora**：可以直接按上述 README 安装接入，权限/选库/引用最完整；
+- 如果公司使用 **阿里云百炼知识库**：不需要部署 WeKnora，但应照 `examples/deerflow-extension-weknora/` 的工程结构编写 `deerflow-extension-bailian`：
+  - `config.py`：Pydantic 配置校验（workspace/index/allowlist/用户权限等）
+  - `provider.py`：实现 `search`，后续按需补 `search_scoped`/`catalog`/`documents`
+  - `__init__.py`：`@extension` + `registry.knowledge_provider("bailian", ...)`
+  - 复用它的错误处理、凭据脱敏、权限绑定、离线测试结构
+- 区别：WeKnora 六种只读操作全支持，可作为目标形态参考；百炼 provider 起步先实现 `search` + `sources` 即可，后续再加 `catalog`/`dataset_filter`。
