@@ -561,7 +561,7 @@ auth:
 - [backend/docs/SSO.md](../backend/docs/SSO.md)：OIDC / SSO 配置、Keycloak 示例、端点、安全说明
 - [backend/packages/harness/deerflow/config/auth_config.py](../backend/packages/harness/deerflow/config/auth_config.py)：全部 auth/OIDC 配置字段与默认值
 - [backend/app/gateway/routers/auth.py](../backend/app/gateway/routers/auth.py)、[backend/app/gateway/auth/](../backend/app/gateway/auth/)：登录、OIDC 端点、JWT、state、用户开通实现
-- [frontend/src/app/(auth)/login/page.tsx](../frontend/src/app/(auth)/login/page.tsx)、[(auth)/auth/callback/page.tsx](../frontend/src/app/(auth)/auth/callback/page.tsx)：登录页与回调页
+- [frontend/src/app/(auth)/login/page.tsx](<../frontend/src/app/(auth)/login/page.tsx>)、[(auth)/auth/callback/page.tsx](<../frontend/src/app/(auth)/auth/callback/page.tsx>)：登录页与回调页
 - [docs/guide/deployment.md](../docs/guide/deployment.md)：生产部署、bundled PostgreSQL、make up、`UV_EXTRAS`
 - [docs/guide/security.md](../docs/guide/security.md)：安全默认值与上线建议
 - [config.example.yaml](../config.example.yaml)「SSO / OIDC Authentication」「Local (email/password) authentication」「Checkpointer」「Database」注释段
