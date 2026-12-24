@@ -4,7 +4,7 @@
 
 | 编号 | 笔记 | 内容摘要 |
 | --- | --- | --- |
-| 008 | [008 - RAGFlow 与 LightRAG 知识库接入实现详解](008-ragflow与lightrag知识库接入实现详解.md) | 从零讲解 RAGFlow / LightRAG 接入实现（HTTP 接口、配置、结果规范化、引用、scope、错误处理、排错）；示例定位、provider/tool 区别、扩展 install/加载机制、百炼扩展放置与完整补充 |
+| 008 | [008 - RAGFlow 与 LightRAG 知识库接入实现详解](008-ragflow与lightrag知识库接入实现详解.md) | 从零讲解 RAGFlow / LightRAG 接入实现（HTTP 接口、配置、结果规范化、引用、scope、错误处理、排错）；示例定位、provider/tool 区别、扩展 install/加载机制、百炼扩展放置与完整补充、WeKnora 扩展示例 |
 | 007 | [007 - DeerFlow Knowledge / RAG 体系与阿里云百炼知识库接入（核对版）](007-deerflow-knowledge-rag与百炼知识库接入.md) | DeerFlow knowledge 契约与 DeerMem 核对；知识库与 RAG 区别；阿里云百炼 Knowledge API / OpenAPI / MCP 真实接口核对；bailian provider 设计；Harness 接检索不接问答、公司统一 DeerFlow 入口方案 |
 | 006 | [006 - 光伏/电力交易 AI 业务助手：接口说明、需求明细与 DeerFlow 落地方案](006-光伏AI业务助手落地方案.md) | 经营问数/政策爬虫接口说明；六模块 AI 需求；基于 DeerFlow 的分期落地方案；售后考核指标日清分析与企微推送（定时任务 + HTML 截图 + webhook）；待确认清单与风险 |
 | 005 | [005 - DeerFlow Auth 与 OIDC 配置详解](005-deer-flow-auth与OIDC配置详解.md) | Auth 基础（认证/授权、Cookie/JWT、OAuth2/OIDC）；DeerFlow 认证设计与 `config.yaml` 全量字段；OIDC 流程；公司 trina SSO 接入与排错；自测题与答案 |
