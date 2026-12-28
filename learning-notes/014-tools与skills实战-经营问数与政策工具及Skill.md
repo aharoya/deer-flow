@@ -1078,3 +1078,494 @@ version: 0.1.0
 - 第 4–5 天：MCP + Subagents 概览与实验——把一份外部服务接成 MCP server，或让 `task` 并行派发两个子任务并观察事件/验收；
 - 第 6–10 天：写 `deerflow-extension-bailian` search-only RetrievalProvider，把政策问答接到知识检索 + citation；
 - 在此之前，可以先把本笔记的扩展包放到独立目录跑通 `make extension-install`，在页面里验证两个工具和 `/pv-business-qa` Skill。
+
+---
+
+## 补充（2026-12-28）：Tools 目录地图、装配细节与面试问答
+
+> 这一节先回答一个常见困惑：**为什么在 `tools/builtins/` 找不到 `bash`、`ls`、`glob`、`grep`？** 然后系统补充 Tools 的分类、装配、配置、权限、deferred、常见排查和面试题。前文 1.2 节把 file/bash 归在 `BUILTIN_TOOLS` 下的表述不够精确，以本节为准。
+
+### A. 先纠正：`bash` / `ls` / `glob` / `grep` 不在 `tools/builtins/`
+
+`tools/builtins/` 里是**不依赖沙箱的运行时内置工具**；而 `bash`、`ls`、`glob`、`grep`、`read_file`、`write_file`、`str_replace` 是**沙箱工具**，定义在：
+
+`backend/packages/harness/deerflow/sandbox/tools.py`
+
+| 工具 | 定义位置（行号） | 底层 | 备注 |
+| --- | --- | --- | --- |
+| `bash` | `sandbox/tools.py:3150` | `ensure_sandbox_initialized` → `sandbox.execute_command` | local provider 会返回禁用错误；`local`/host-bash 不允许时还会在装配层被过滤 |
+| `ls` | `sandbox/tools.py:3244` | `sandbox.list_dir` | |
+| `glob` | `sandbox/tools.py:3318` | `sandbox.glob` | `max_results` 可从 config 读并取较小值 |
+| `grep` | `sandbox/tools.py:3401` | `sandbox.grep` | 同上 |
+| `read_file` | `sandbox/tools.py:3647` | `sandbox.read_file`（内部 `read_current_file_content` 共用） | 支持行/列范围、截断提示 |
+| `write_file` | `sandbox/tools.py:3830` | `sandbox.write_file` | 支持 append；可选 per-response budget 提示 |
+| `str_replace` | `sandbox/tools.py:4260` | 读→改→写 | 受 read-before-write 门禁约束 |
+
+它们**不是** `BUILTIN_TOOLS`，而是通过在 `config.yaml` 的 `tools:` 里声明注册（`config.example.yaml:1474-1504`）：
+
+```yaml
+  - name: ls
+    group: file:read
+    use: deerflow.sandbox.tools:ls_tool
+  - name: read_file
+    group: file:read
+    use: deerflow.sandbox.tools:read_file_tool
+  - name: glob
+    group: file:read
+    use: deerflow.sandbox.tools:glob_tool
+    max_results: 200
+  - name: grep
+    group: file:read
+    use: deerflow.sandbox.tools:grep_tool
+    max_results: 100
+  - name: write_file
+    group: file:write
+    use: deerflow.sandbox.tools:write_file_tool
+  - name: str_replace
+    group: file:write
+    use: deerflow.sandbox.tools:str_replace_tool
+  - name: bash
+    group: bash
+    use: deerflow.sandbox.tools:bash_tool
+```
+
+`get_available_tools()` 用 `resolve_variable(cfg.use, BaseTool)` 反射加载它们；`_select_tool_configs` 在 `host_bash` 不允许时（如 `local` provider 默认）会跳过 `group == "bash"` 或 `use == deerflow.sandbox.tools:bash_tool` 的条目（`tools.py:58-66, 124, 139-141`）。此外 `bash_tool` 自身也会检查 `LocalSandbox`/`is_local_sandbox` 并返回 `LOCAL_HOST_BASH_DISABLED_MESSAGE`。
+
+**为什么分开放：**
+- 沙箱工具统一依赖 `ensure_sandbox_initialized(runtime)`（懒加载/复用/预热认领/授权闸门）；
+- 需要虚拟路径映射、路径穿越检查、read-before-write、命令取消/超时、secrets 脱敏、输出截断等沙箱专属逻辑；
+- 放在 `sandbox/` 包里与 `Sandbox`/`SandboxProvider`/租约机制同层，避免 `tools/` 反向依赖细节；
+- `tools/builtins/` 的工具大多只依赖 LangChain runtime/state（如 `present_files` 写 state、`ask_clarification` 触发人机交互、`task` 派发子代理），不需要先拿沙箱。
+
+### B. Tools 全目录/分类地图
+
+| 类别 | 位置 | 例子 | 加载方式 |
+| --- | --- | --- | --- |
+| **沙箱工具**（config 工具） | `deerflow/sandbox/tools.py` | `ls`、`read_file`、`glob`、`grep`、`write_file`、`str_replace`、`bash` | `config.yaml` 的 `tools:` → `use: deerflow.sandbox.tools:*_tool` |
+| **社区能力工具**（config 工具） | `deerflow/community/*/tools.py` | `web_search`、`web_fetch`、`web_capture`、`image_search`、`browser_*`、`knowledge_search`、`computer_*` | `config.yaml` 的 `tools:` → `use: deerflow.community.xxx.tools:*`；部分放在 `examples/` 或独立插件包 |
+| **运行时内置工具**（始终加入） | `deerflow/tools/builtins/` + `tools/artifact_handoff.py` | `present_files`、`present_shared_artifact`、`ask_clarification`、`review_skill_package` | `BUILTIN_TOOLS`（`tools.py:36-41`） |
+| **条件内置工具** | `deerflow/tools/builtins/`、`deerflow/tools/scheduled_tasks.py`、`deerflow/tools/skill_manage_tool.py` 等 | `task`、`batch_task`/`batch_status`/`cancel_batch`/`read_batch_result`、`view_image`（模型支持 vision 时）、`list_uploaded_files`（`include_upload_tool`）、`inspect_run_status`（始终追加）、`schedule_task`/`stop_scheduled_task`（host grant）、后台任务工具（MCP task runtime）、`skill_manage`（`skill_evolution.enabled`）、`computer_*`（交互式 lead 且开启）、`setup_agent`/`update_agent`（引导/自定义 agent）、`invoke_acp_agent`（配置了 `acp_agents`） | 按条件在 `get_available_tools` 或 lead agent 装配中追加 |
+| **记忆工具** | `deerflow/agents/memory/tools.py` | `memory_search`、`memory_get`、`memory_add`、`memory_update`、`memory_delete` | 由 memory 能力装配 |
+| **知识库工具** | `deerflow/knowledge/tools.py`、community knowledge providers | `knowledge_search` 等 | `knowledge_base.enabled` 为真且配置了对应 tool 条目 |
+| **MCP 工具** | `extensions_config.json` 的 `mcpServers`（及个人 MCP） | `<server>_<tool>` | 启动时缓存 `get_cached_mcp_tools()`；可配合 `tool_search.enabled` deferred |
+| **ACP 工具** | `deerflow/tools/builtins/invoke_acp_agent_tool.py` | `invoke_acp_agent` | 配置 `acp_agents` 时动态构建 |
+| **插件 `ModelTool`** | 扩展包 `PluginContribution(tools=(ModelTool(...),))` | `ext_<namespace>_<name>_<hash>` | `build_plugin_tools(extensions, groups=groups)`；受 `plugins:` 与 `extensions` 工具组约束 |
+
+注意：`deerflow/tools/*.py` 下还有 `artifact_registry.py`（`tool_artifacts` 短句柄）、`artifact_handoff.py`（跨会话交接）、`sync.py`（同步/异步包装）、`types.py`（`Runtime = ToolRuntime[...]`）、`resource_placeholder.py`、`tool_provenance.py` 等基础设施，不是工具本身。
+
+### C. `get_available_tools()` 装配细节（`tools/tools.py:163-436`）
+
+```text
+get_available_tools(groups=None, include_mcp=True, model_name=..., subagent_enabled=False, ...)
+  ① 选模型配置（未指定 model_name 用 config.models[0]），计算 write_file 的 per-response budget 提示
+     （按 model effective max_tokens * 3 * 0.7 估算；模型缺失/非有限/过大就不加）
+  ② 对 config.tools 逐项 _select_tool_configs 过滤：
+       - groups 过滤（agent/请求只允许某些工具组）
+       - 排除由 host grant 提供的工具路径 _HOST_GRANTED_TOOL_USES
+       - 未开启 include_conversation_reader 时排除 read_conversation
+       - knowledge_base.enabled 为 false 时排除 group == "knowledge"
+       - host_bash 不允许时排除 group == "bash" / use == sandbox.tools:bash_tool
+     → resolve_variable(cfg.use, BaseTool)
+     → 检查 cfg.name 与 tool.name：不一致只告警，绑定用 tool.name
+     → _ensure_sync_invocable_tool：async-only 工具补同步 wrapper
+     → write_file 附加 budget 提示（克隆工具避免污染全局单例）
+  ③ builtin_tools = BUILTIN_TOOLS.copy()
+     + schedule_task/stop_scheduled_task（host grant）
+     + list_background_tasks/cancel_background_task（MCP task runtime 可用）
+     + list_uploaded_files（include_upload_tool）
+     + skill_manage_tool（skill_evolution.enabled）
+     + task / batch_*（subagent_enabled 且能力可用）
+     + inspect_run_status（始终追加）
+     + view_image（注意：这里是在 model supports_vision 时追加；builtin 目录里还有它）
+     + computer_*（include_computer_tools）
+  ④ MCP：get_cached_mcp_tools() + 个人/浏览器 MCP；按 mcp_plugins 过滤
+  ⑤ ACP：配置了 acp_agents 时构建 invoke_acp_agent
+  ⑥ plugin_tools = build_plugin_tools(extensions, groups=groups)
+  ⑦ 按工具名去重：config-loaded > builtin > MCP > ACP > plugin（重名告警并跳过）
+  ⑧ lead agent 层继续处理（lead_agent/agent.py）：
+     raw_tools + [setup_agent] → apply_tool_authorization（RBAC 可用工具过滤）
+     → assemble_deferred_tools(enabled=tool_search.enabled) → 绑定 tool_search/DeferredToolFilterMiddleware
+```
+
+补充说明：
+- **`BUILTIN_TOOLS` 的真实内容**（`tools.py:36-41`）：`present_files`、`present_shared_artifact`、`ask_clarification`、`review_skill_package`；其余大多按条件追加，`inspect_run_status` 也是始终追加，但不是放在 `BUILTIN_TOOLS` 常量里，而是后面 `builtin_tools.append(build_inspect_run_status_tool(...))`。
+- **`tools/builtins/__init__.py`** 只是导出各工具对象，不代表全部“始终启用”；是否加入看装配条件。
+- **`max_results` 这类配置字段**（`ToolConfig` 设置 `extra="allow"`，`config/tool_config.py:11-20`）：不会通用地传给所有工具；沙箱 `glob`/`grep` 自己通过 `get_app_config().get_tool_config(name).model_extra` 读取 `max_results`，并取 `min(调用参数, 配置值)`（`sandbox/tools.py:664-689`）。其他工具/插件不一定消费这些 extra 字段，写配置前要看对应工具源码。
+- **插件工具**（`extensions/plugin_tools.py`）有独立限制：`input_schema` 必须是 inline object schema、输入 ≤256 KiB、输出 ≤64 KiB、执行超时 30s；工具名 `plugin_tool_name(namespace, name)` 带 12 位哈希。
+
+### D. 配置与权限：一个工具从“配置”到“模型可见”要过哪些门
+
+1. **`config.yaml` 的 `tools:` 与 `tool_groups`**：只有配置了且在选中 group 内的 config 工具才会加载；知识库工具组还需要 `knowledge_base.enabled: true`。内置工具（`BUILTIN_TOOLS`/条件 builtin）不要求配置条目（但如果 Agent/角色限制工具组或 allowlist 仍会被裁剪）。
+2. **Agent 自己的工具范围**：自定义 Agent 配置的 `tools` / `disallowed_tools`、subagent 默认禁用 `task`/`ask_clarification`/`present_files` 等（`subagents/builtins/*`、`persistence/managed_subagents/base.py`）；`groups` 过滤也会裁剪。
+3. **授权（Layer 1 `apply_tool_authorization`）**：`authorization.enabled: true` 时按 Principal 和 RBAC 策略过滤可用工具；`deerflow/authz/tool_filter.py`。
+4. **Guardrail**：`guardrails` 提供 `allowed_tools`/`denied_tools` 策略（在工具执行前再做一次准入检查）；`deerflow/guardrails/typesafe.py`。
+5. **工具审批（ToolApprovalMiddleware）**：按 `tool_approval_mode` / 策略请求人工批准或自动决定（`deerflow/approvals/`）。
+6. **工具自身校验**：沙箱工具还需通过 `sandbox:execute`（如 `bash`/`read_file` 等）和参数/路径校验；插件工具做 schema 校验；MCP 工具受 `tool_search` deferred 控制是否暴露完整 schema。
+7. **Deferred / `tool_search.enabled: true`**：MCP 工具（以及配置的 deferred 集合）初始只在系统提示的 `<available-deferred-tools>` 中列名字，模型调用 `tool_search`（`deferred_tools.py:build_tool_search_tool`）后才把完整 schema 提升到本次运行可调用工具中；`keywords:`/`select:` 是明确检索语法，routing keywords 只是提示。`skills.deferred_discovery` 是技能侧的独立开关，不要混用。
+8. **名称冲突**：按 `config-loaded > builtin > MCP > ACP > plugin` 顺序去重，重名后者被跳过并打 warning；插件工具名带哈希，天然避免冲突；`cfg.name` 与 `tool.name` 不一致时以 `tool.name` 为准并告警。
+
+### E. Tools 常见问题与排查
+
+| 问题 | 原因/排查 |
+| --- | --- |
+| **配置了 `bash`/`ls` 等，但模型工具列表里没有** | 先查 provider：`local` 会过滤 `bash`（`_is_host_bash_tool`）且 `bash_tool` 拒绝；再查 `config.yaml` 的 `tools:` 是否真的写了对应条目、`group` 是否在 agent/请求允许的 `tool_groups`/工具列表中；再查授权（`authorization.enabled`、RBAC 是否 deny）、guardrail、`tool_search` 是否 defer、工具名是否冲突被去重；改 config 后确认 Gateway 是否重新加载/重启 |
+| **`present_files` 等没配 `config.yaml` 也在** | 它们在 `BUILTIN_TOOLS` / 条件 builtin 中，不需要 `tools:` 条目；但可能被子代理默认 `disallowed_tools`、Agent 工具 allowlist、授权/guardrail 裁剪 |
+| **`tool_search` 开了但工具还是直接可见 / 或完全看不到** | deferred 只影响被装配器判定为 deferred 的工具（主要是 MCP/候选集合）；检查 `tool_search.enabled` 与实际 assembly；`tool_search` 在预算失败时返回重试提示且不提升任何工具；`auto_promote_top_k` 只影响路由提示的自动提升 |
+| **`max_results` 配置不生效** | 只有主动读取 `get_tool_config(name).model_extra` 的工具（如沙箱 `glob`/`grep`）才认该字段，且实际值 = `min(调用参数, 配置值)` 后再 clamp；其他工具/插件需要看各自源码 |
+| **工具名和配置里的 `name` 不一致** | 日志会打 `Tool name mismatch` 警告，模型看到的是 `tool.name`（`cfg.name` 只是配置标识）；修复配置或工具定义 |
+| **自定义工具怎么接** | 三条路：① `config.yaml` 的 `tools:` + `use: module:attr`（工具必须是 `BaseTool`，如 `@tool`/`StructuredTool`）；② 推荐扩展包 `ModelTool` + `PluginContribution`；③ MCP server。扩展工具记得安装后重启 Gateway/刷新 extensions |
+| **工具写文件 / 读文件为什么被拦** | `read_before_write` 门禁要求先用 `read_file` 读当前版本（且任何写会使旧 read mark 失效）；大文件 >100MB 只能 bash 读；沙箱路径必须在 `/mnt/user-data/...` 或挂载范围内；`write_file`/`str_replace` 不是原子绕过手段 |
+| **工具输出太长** | `ToolOutputBudgetMiddleware` 按 `tool_output` 预算做截断/外置；外置文件写到 outputs 下 `.tool-results`（默认名，`tool_output.storage_subdir` 可改，排除在交付物统计外）；read_file 有 `read_file_output_max_chars`（默认 50k）、bash/ls 有各自 20k 上限；超出上下文预算的文本也可通过 `tool_search`/`tool_output` 配置管理 |
+| **工具同步/异步调用报错** | `get_available_tools` 会给 async-only 工具补 sync wrapper（`_ensure_sync_invocable_tool`）；主动实现工具时用 `@tool`/`StructuredTool`，异步 sandbox 工具通过 `_run_sync_tool_after_async_sandbox_init` 把初始化和执行移出事件循环 |
+| **`bash` 能执行 Python 吗？** | 能，且没有独立 Python 工具；在 `bash` 中调用 `python script.py` / `python -c ...`（详见 021 面试笔记第十三节） |
+| **插件工具参数/返回报错** | schema 非 `type: object` 或含 `$ref` 注册期拒绝；输入 >256KiB、输出 >64KiB、执行 >30s 会抛 `ToolException`；handler 必须是 `async def`；普通异常只返回通用错误 |
+| **工具白名单有什么优先级** | `tools:` 配置决定候选 → agent `groups`/allowlist/disallowed 过滤 → RBAC 授权过滤 → guardrail allowed/denied → approval 审批 → 工具内部校验/沙箱授权；`allowed-tools`（Skill frontmatter）只是元数据，不生效 |
+
+### F. 面试问答（Tools 方向补充）
+
+#### Q1：`bash`、`ls`、`glob`、`grep` 这些工具在哪里？为什么不在 `tools/builtins/`？
+
+**参考回答**：
+- 它们在 `deerflow/sandbox/tools.py`，是**沙箱工具**，不是 `tools/builtins/` 中的运行时内置工具；通过 `config.yaml` 的 `tools:` 条目 `use: deerflow.sandbox.tools:*_tool` 注册，由 `get_available_tools()` 用 `resolve_variable` 加载。
+- 原因：这些工具都需要先 `ensure_sandbox_initialized` 获取/复用沙箱，依赖 `sandbox:execute` 授权、虚拟路径映射、provider 能力差异、read-before-write、输出截断/脱敏等；放在 `sandbox/` 包内更内聚，也避免 `tools/` 反依赖沙箱实现。
+- `tools/builtins/` 是不依赖沙箱的运行时内置工具：`present_files`、`ask_clarification`、`task`、`view_image`、`batch_*` 等，多数直接通过 `BUILTIN_TOOLS` 或按条件加入。
+- 加分：local provider 下 `bash` 不仅在装配时被 `_is_host_bash_tool` 过滤，`bash_tool` 自己也会拒绝执行并返回禁用提示。
+
+#### Q2：`get_available_tools()` 的工具来源和去重顺序是什么？
+
+**参考回答**：
+- 来源：`config.yaml` 的 `tools:`（沙箱工具、社区工具、自定义配置工具）、`BUILTIN_TOOLS` 与条件内置工具、MCP（含个人 MCP/浏览器 MCP）、ACP（`acp_agents`）、插件 `ModelTool`。
+- 过滤：`_select_tool_configs` 按 `groups`、host grant、conversation reader、knowledge 开关、host-bash 过滤；之后主流程还会做授权过滤（`apply_tool_authorization`）和 deferred 处理。
+- 去重优先级：**config-loaded > builtin > MCP > ACP > plugin**，重名跳过并打 warning（`#1803` 的修复）；插件工具名自带 12 位哈希减少冲突。
+- 加分：`write_file` 会按模型输出上限克隆并追加 budget 提示，不污染全局单例；`_ensure_sync_invocable_tool` 为 async-only 工具补同步入口。
+
+#### Q3：为什么有些工具（如 `present_files`）不用写进 `config.yaml`，而 `bash`/`grep` 必须写？
+
+**参考回答**：
+- `present_files`、`present_shared_artifact`、`ask_clarification`、`review_skill_package` 等属于 `BUILTIN_TOOLS`，是运行时内置能力/Harness 自带的交互与交付工具，装配时直接加入（仍受 agent 工具范围和授权裁剪）。
+- `bash`、`ls`、`glob`、`grep`、`read_file`、`write_file`、`str_replace` 是**可配置的沙箱工具**，需要由 operator 在 `config.yaml` 显式声明 `name`/`group`/`use`，这样才可按 group 开关、传入 `max_results` 等配置、以及根据 host-bash 策略过滤；`knowledge_search` 等社区工具同样走配置。
+- 条件内置工具（`task`、`batch_*`、`view_image`、`list_uploaded_files`、`schedule_task`、`skill_manage`、`computer_*` 等）由对应的功能开关/运行时能力决定是否追加，也不是全部无条件可用。
+
+#### Q4：`tool_search`（deferred tool discovery）解决什么问题？怎么工作？
+
+**参考回答**：
+- 问题：MCP 等工具数量多时把所有完整 schema 放进模型上下文会占用大量 token。
+- 机制：`assemble_deferred_tools(enabled=tool_search.enabled)` 把候选工具分成正常绑定与 deferred 集合；deferred 工具只在系统提示的 `<available-deferred-tools>` 中列名字，完整 schema 不绑定给模型；模型调用 `tool_search`（支持关键词/精确 `select:`/正则等查询）后返回匹配工具的完整 schema 并写入 state 的 promotion 记录，后续模型回合可调用；`DeferredToolFilterMiddleware` 隐藏未提升的 schema。
+- 要点：`tool_search` 是唯一提升 deferred schema 的路径；routing keywords/advisory hints 由 `McpRoutingMiddleware` 提示；搜索有超时预算，失败提示重试且不提升；不要和技能的 `skills.deferred_discovery` 混淆。
+
+#### Q5：一个工具调用从前到后要经过哪些“门”？如何做工具权限控制？
+
+**参考回答**：
+- **装配层**：`config.tools` 选择 + `groups` 过滤 + 内置/条件工具；Host 授权（如 `sandbox:execute` 的 `sandbox.use` 能力判断、host bash 策略）；`apply_tool_authorization` 按 Principal + RBAC 过滤候选工具。
+- **Agent 配置层**：自定义 agent 的 `tools`/`disallowed_tools`（以及 subagent 默认禁止 `task`、`ask_clarification`、`present_files` 等）；Skill 的 `allowed-tools` 只是元数据，**不是**权限。
+- **运行时中间件**：Guardrail 的 `allowed_tools`/`denied_tools` 准入；ToolApprovalMiddleware 按 `tool_approval_mode` 请求人类批准或自动决定；`wrap_tool_call` 链里还有 output budget、read-before-write、sandbox lease/授权等。
+- **工具内部**：参数 schema/值校验（插件 `ModelTool` 输入 256KiB/schema、沙箱 tool 路径校验、`_validate_extra_env`、`sandbox:execute` 闸门等）。
+- 结论：**工具 schema 暴露 ≠ 有权执行**，每一层都可能拒绝；提示词/Skill 不能授予权限。
+
+#### Q6：`config.yaml` 配置工具、插件 `ModelTool`、MCP 工具三者的区别和限制？
+
+**参考回答**：
+| 维度 | config 工具 | 插件 ModelTool | MCP 工具 |
+| --- | --- | --- | --- |
+| 注册 | `config.yaml` 的 `tools:` + `use: module:attr` | 扩展包 `PluginContribution(tools=(ModelTool(...),))`，`plugins:` 加载 | `extensions_config.json` 的 `mcpServers` |
+| 定义 | 任意 `BaseTool`（`@tool`/`StructuredTool`） | `ModelTool(name, description, input_schema, handler)`，插件的 `input_schema` 必须 inline object | MCP server 的 tools/list |
+| 限制 | 取决于工具自身；tool config extras 由工具自行读取 | 输入 ≤256 KiB、输出 ≤64 KiB、30s 超时、异步 handler、工具名 `ext_<namespace>_<name>_<hash>` | 协议独立；可由 `tool_search` deferred；权限/认证走 MCP 配置 |
+| 适用 | core 自带/operator 自定义本地工具 | 推荐给扩展/业务工具（如 014 的 `pv_stats_query`） | 已有 MCP 服务或独立进程 |
+| 装配 | `get_available_tools` → 去重与授权 | `build_plugin_tools` → 同样进入 `get_available_tools` 去重/授权 | `get_cached_mcp_tools` + 过滤/延迟加载 |
+
+#### Q7：工具输出太长或结果不确定时，框架怎么处理？
+
+**参考回答**：
+- `ToolOutputBudgetMiddleware` 对超过 `tool_output` 预算的结果做截断或外置：外置文件写到线程 outputs 下的 `.tool-results`（默认，排除在用户交付物统计之外），结果里给出可读路径；需要远程沙箱时会通过 `ensure_sandbox_initialized` 获取沙箱写入。
+- 文本截断上限：`read_file_output_max_chars`（默认 50000）、`bash_output_max_chars` / `ls_output_max_chars`（默认 20000），`bash` 中间截断保留头尾、`read_file`/`ls` 头截断并给续读提示；`0` 可关闭。
+- 工具失败语义要明确：沙箱读失败返回 `ReadFailureText` 并带 `marks_read_failures`、`str_replace` 不会把错误文本写回文件；`execute_command` 结构化的 `CommandOutput` 保留 exit code（`_bash_command_result` 标记 `ToolMessage.status`）；插件普通异常只返回通用错误；UI/模型看到结果后由 middleware 做脱敏/外部化。
+
+#### Q8：为什么在 `local` provider 下模型看不到 `bash`？如果你新增一个自定义沙箱工具，要注意什么？
+
+**参考回答**：
+- `local` provider 的 `supports_isolated_bash=False`（catalog fail-closed），`_select_tool_configs` 会过滤 `group: bash` / `use: deerflow.sandbox.tools:bash_tool`；即使绕过装配，`bash_tool` 也会拒绝本地沙箱并返回 `LOCAL_HOST_BASH_DISABLED_MESSAGE`。要执行命令需要切隔离 provider（AIO 等），并检查授权。
+- 新增沙箱工具：放到 `deerflow/sandbox/tools.py` 或独立扩展包；工具签名接收 `runtime: Runtime`，通过 `ensure_sandbox_initialized(_async)` 获取沙箱；遵守路径/错误/截断/脱敏契约；需要 `sandbox:execute` 闸门；注意 `get_available_tools` 的 sync/async wrapper；如果可被配置影响，自行读取 `get_tool_config(name)`；在现有测试套件补单测并跑 `make test-blocking-io`。
+
+#### Q9：怎么排查“我加了工具但模型不调用 / 工具列表里没有”？
+
+**参考回答**（按顺序）：
+1. 看日志 `Total tools loaded`、`Tool name mismatch`、`Duplicate tool name`；
+2. 是否在 `config.yaml` 的 `tools:` 里（config 工具）或被功能开关/能力条件加入（builtin/条件工具）；
+3. `groups` / 自定义 agent 的 `tools`/`disallowed_tools` 是否允许；是否是 subagent（默认禁 `present_files` 等）；
+4. 是否被 `local` provider 过滤 `bash`；host-bash/`sandbox:execute` 授权是否允许；
+5. `authorization.enabled`/RBAC、guardrail `allowed_tools`/`denied_tools`、tool approval 配置；
+6. `tool_search.enabled` 是否把工具 defer 了（只列名字，需 `tool_search` 提升）；
+7. 扩展插件是否安装/启用、是否需要重启 Gateway；
+8. 工具名是否与内置/其他来源重名被去重（config 优先，其余被跳过）。
+
+#### Q10：本笔记前文说 “BUILTIN_TOOLS + 条件内置工具 → file/bash/todo/...”，这句话怎么理解/哪里不准确？
+
+**参考回答**：
+- 不够精确。`BUILTIN_TOOLS` 常量里只有 `present_files`、`present_shared_artifact`、`ask_clarification`、`review_skill_package`；`task`、`batch_*`、`view_image`、`schedule_task`、`list_uploaded_files`、`inspect_run_status`、`skill_manage`、`computer_*` 等是按条件追加的内置/运行时能力；`ls`/`read_file`/`glob`/`grep`/`write_file`/`str_replace`/`bash` 则是 `config.yaml` 注册的沙箱工具；`todo` 更接近中间件/状态能力（plan mode 的 `TodoMiddleware` 与状态字段），不是放在 `BUILTIN_TOOLS` 里的工具。
+- 记忆方式：**“builtin = 运行时自带、通常不依赖 config；config tools = 由 `tools:` 显式声明；sandbox tools = 沙箱能力，位于 `sandbox/tools.py`；MCP/ACP/plugin 是动态来源”**。
+
+---
+
+## 补充（2026-12-28）：Skills 机制详解、常见问题与面试问答
+
+> 014 前文已经把 SKILL.md 的基础规范和两个业务 Skill 讲清楚了。这里按源码重新梳理一遍 Skills 的**存放位置、校验规则、加载与激活链路、沙箱投影、请求级 secrets、管理/安装/扫描/历史、缓存刷新**，并补充常见问题和面试题。
+
+### A. Skills 目录地图
+
+| 主题 | 位置 |
+| --- | --- |
+| 核心数据模型与枚举 | `backend/packages/harness/deerflow/skills/types.py`（`Skill`、`SkillCategory`、`SecretRequirement`） |
+| frontmatter 唯一解析器 | `skills/frontmatter.py`（`safe_load` 变体、重复 key 拒绝、BOM 容忍、`split_skill_markdown`） |
+| SKILL.md 解析与字段解析 | `skills/parser.py`（`parse_skill_file`、`allowed-tools`、`required-secrets`、`secrets-autonomous`） |
+| 前端提交/安装校验 | `skills/validation.py`（`_validate_skill_frontmatter` / `validate_skill_frontmatter_text`） |
+| 存储抽象与加载模板 | `skills/storage/skill_storage.py`（`SkillStorage.load_skills`、路径/名称安全） |
+| 本地存储 | `skills/storage/local_skill_storage.py`（`LocalSkillStorage`） |
+| 用户隔离存储 | `skills/storage/user_scoped_skill_storage.py`（`UserScopedSkillStorage`） |
+| 目录/延迟发现 | `skills/catalog.py`（`SkillCatalog`）、`skills/describe.py`（`describe_skill`、`<skill_index>`） |
+| 斜杠激活 | `skills/slash.py`、`agents/middlewares/skill_activation_middleware.py` |
+| 沙箱技能投影 | `skills/projection.py`、`sandbox/skill_view.py`、`sandbox/middleware.py` |
+| 请求级 secrets | `runtime/secret_context.py`、`skill_activation_middleware.py`、`sandbox/tools.py`（bash 注入） |
+| 安装/导出/安全扫描/历史 | `skills/installer.py`、`skills/export.py`、`skills/security_scanner.py`、`skills/security_static_scanner.py`、`skills/skillscan/`、`skills/review/`、`skills/mutations/` |
+| Agent 管理工具 | `tools/skill_manage_tool.py`（`skill_manage`，`skill_evolution.enabled` 时装配） |
+| HTTP 路由 | `app/gateway/routers/skills.py`（`/api/skills...`） |
+| 技能存放 | 仓库 `skills/public/`、`skills/custom/`（gitignored）；用户 `{DEER_FLOW_HOME}/users/{user_id}/skills/custom/`；集成 `{DEER_FLOW_HOME}/integrations/skills/{provider}/` |
+| 配置 | `config/skills_config.py`（`skills.use`、`path`、`container_path`、`deferred_discovery`） |
+| 公共技能示例 | `skills/public/`：`data-analysis`、`ppt-generation`、`deep-research`、`chart-visualization`、`skill-creator`、`skill-reviewer` 等 |
+
+### B. SKILL.md 规范与校验（严格模式）
+
+`skills/frontmatter.py` 是所有路径（运行时加载、安装校验、review）共用的唯一 frontmatter 解析器，避免三处对同一文件的解释不一致：
+
+```markdown
+---
+name: my-skill
+description: 一句话说明这个技能做什么
+allowed-tools: Bash Read Write        # 兼容元数据，不执行权限控制
+required-secrets:
+  - MY_API_KEY
+  - name: OPTIONAL_TOKEN
+    optional: true
+secrets-autonomous: true
+license: MIT
+argument-hint: "<query>"
+version: "1.0.0"
+author: someone
+metadata:
+  key: value
+compatibility: ...
+---
+
+# 标题
+
+技能正文/工作流说明……
+```
+
+**允许的 frontmatter 字段**（`ALLOWED_FRONTMATTER_PROPERTIES`，`frontmatter.py:15-27`）：
+`name`、`description`、`license`、`allowed-tools`、`argument-hint`、`required-secrets`、`secrets-autonomous`、`metadata`、`compatibility`、`version`、`author`。**出现未知字段校验失败**。
+
+**校验规则**（`validation.py` / `parser.py`）：
+- `name` 必填且必须是**小写字母/数字/连字符**的 hyphen-case：`^[a-z0-9-]+$`，不能首尾 `-`、不能连续 `--`，≤64 字符；
+- 创建/安装时 `name` 还会拒绝 Windows 保留设备名（`nul`、`con`、`com1` 等），且 frontmatter 的 `name` 必须与目标目录名一致；
+- `description` 必填、非空、≤1024 字符，**不能包含 `<` 或 `>`**（防止提示词标签注入）；
+- `allowed-tools`：接受空格分隔字符串（Agent Skills 标准风格）或字符串列表；字符串形式会把常见可移植别名归一化（`Bash→bash`、`Edit→str_replace`、`Glob→glob`、`Grep→grep`、`Read→read_file`、`WebFetch→web_fetch`、`WebSearch→web_search`、`Write→write_file`）；括号模式/引号必须闭合；**DeerFlow 只解析/校验/导出，不用它限制工具**；
+- `required-secrets`：必须是 list，元素可以是字符串（secrets 名/环境变量名）或 `{name, optional}`；名称必须匹配 POSIX 变量名；非法条目会丢弃并 warning；同名重复时只要有一个 required 就按 required；
+- `secrets-autonomous`：bool，默认 `true`；false 时只有显式 `/slash` 激活才允许绑定该 skill 声明的 secrets；
+- YAML 解析使用自定义 `_UniqueKeySafeLoader`：**拒绝重复 key**、检测递归 merge；`split_skill_markdown` 容忍 UTF-8 BOM，只接受标准 `---` frontmatter 边界；frontmatter 必须是 YAML mapping；
+- 运行时 `parse_skill_file` 会跳过描述为空/非法名称等坏 skill（并记录诊断），加载失败不影响其他 skill。
+
+### C. Skill 存放位置、分类与用户隔离
+
+`SkillCategory`（`types.py:10-24`）：
+- `public`：平台内置技能，只读；来自仓库 `skills/public/`（或 `skills.path` 指向目录下的 `public/`）；
+- `custom`：用户自定义技能，可编辑/删除；每个用户隔离在 `{DEER_FLOW_HOME}/users/{user_id}/skills/custom/<name>/SKILL.md`；
+- `legacy`：迁移前全局 `skills/custom/` 下的旧技能，以只读方式对还没有自定义技能的用户可见；一旦用户有自己的 custom 目录，legacy 回退消失（shadow 语义）；
+- `integrations`：受管的第三方集成技能，只读；全局位于 `{DEER_FLOW_HOME}/integrations/skills/{provider}/`。
+
+`skills.use` 默认 `deerflow.skills.storage.local_skill_storage:LocalSkillStorage`；用户隔离场景用 `UserScopedSkillStorage`（`get_or_new_user_skill_storage(user_id)`）。`skills.path` 解析顺序：显式 `path` → `DEER_FLOW_SKILLS_PATH` 环境变量 → 项目根 `skills/` → 旧仓库根位置；`skills.container_path` 默认 `/mnt/skills`（去掉尾随 `/`）。
+
+**启用/禁用状态**：
+- `PUBLIC` 的启用状态在 `extensions_config.json` 的 `skills: { <name>: { enabled: bool } }`（`SkillStateConfig`，默认 enabled）；
+- `CUSTOM`/`LEGACY` 的启用状态在用户目录 `{user_skills_root}/_skill_states.json`（按 skill 名存 `{"enabled": bool}`），并与 `extensions_config` 的全局默认做 AND（全局禁用不能被用户状态悄悄重新启用）；
+- `extensions_config.json` 读取失败时 fail closed：所有 skill 仍列出但 `enabled=False`；`_skill_states.json` 损坏时按“无覆盖”处理（历史行为，避免锁死用户自己的技能）。
+
+**加载规则**（`SkillStorage.load_skills` / `_iter_skill_files`）：
+- 递归遍历分类目录，跳过隐藏目录；
+- **包含 `SKILL.md` 的目录是包边界**：遇到后停止向下递归，嵌套的 `SKILL.md` 不会成为 catalog 条目（防止 eval fixture 等污染注册表或覆盖公共技能）；
+- 同名 skill 后出现者覆盖先出现者（`skills_by_name[skill.name] = skill`）；
+- 排序按 `skill.name`；`enabled_only=True` 返回启用项；`enabled=False` 列表用于 prompt 中的 `<disabled_skills>` 警示。
+
+### D. 加载、发现、激活：模型怎么“看到”并使用 Skill
+
+#### 1. Prompt 注入的两种模式
+
+**A. 传统全量模式（默认）**：`get_skills_prompt_section()`（`agents/lead_agent/prompt.py:894-1019`）生成 `<skill_system>`：
+- `<available_skills>`：每个启用的 skill 列 `name`、`description`、分类、容器内 `SKILL.md` 路径；
+- `<disabled_skills>`：被禁用的 skill 明确告诉模型“存在但不得读取/引用/使用，包括 SKILL.md 和支持资源”；
+- 附只读提示（`format_skills_readonly_guidance`）：`/mnt/skills` 下的文件是只读运行时资产，不能通过 `write_file`/`str_replace`/`bash` 修改，修改技能必须用 `skill_manage`（启用时）或外部管理；
+- `allowed-tools` 的说明专门强调它只是兼容元数据，不是权限。
+
+**B. 延迟发现模式（`skills.deferred_discovery: true`）**：
+- system prompt 中只放 `<skill_index>` 的 **skill 名字列表**（`get_skill_index_prompt_section`，`describe.py:223-263`），减少 token、利于 prefix cache；
+- 同时装配 `describe_skill` 工具（`skills/describe.py:52-153`，`build_skill_search_setup`）：
+  - 查询语法：`select:data-analysis,deep-research`（精确名字，不限制返回数）、`chart visualization`（名称+描述字面意图匹配，最多 5 个，query ≤256 字符、≤16 个 term）、`+podcast gen`（要求名称含 `podcast`，其余词排序）；
+  - 返回结构化元数据（描述、allowed-tools 兼容信息、容器内路径、`[custom, editable]` / `[built-in]`），模型再决定是否 `read_file` 完整 `SKILL.md`；
+  - 结果经过 `skill:activate` 授权检查（`authz/skill_filter.py`），被拒绝的 skill 从结果中省略且不泄露原因；
+  - `describe_skill` 只返回 `ToolMessage`，不修改 state（和 `tool_search` 不同）。
+
+#### 2. 斜杠显式激活 `/skill-name`
+
+`skills/slash.py` + `SkillActivationMiddleware`（`agents/middlewares/skill_activation_middleware.py`）：
+- 用户消息以 `/skill-name ...` 开头（或消息 `additional_kwargs.skill_references` 显式列出 1~16 个名字）时，中间件解析并到 live registry 校验 skill 名；
+- 把完整 `SKILL.md` 内容作为**隐藏的激活提醒消息**注入本轮 model request（不写进 graph state；只在当前请求的 messages 中出现）；
+- 运行期间只做一次磁盘读取/激活审计/usage 记录（通过 run context 的 `_RecordedActivation` 记录）；同一 run 后续每次模型调用都重放这条提醒，保证工具循环中 skill 内容持续有效；被取消/重试的重放逻辑不会重复计费/计 usage；
+- 需要 `skill:activate` 授权（read-only 模型不可通过 slash 越权）；返回时记录 skill usage 供前端展示；
+- 显式 `/skill` 激活还会携带 `required-secrets` 的绑定资格（见下节）。
+
+#### 3. 进入沙箱：skill 投影（Projection）
+
+Skill 文件不能直接暴露宿主原始目录，DeerFlow 用 `skills/projection.py` 生成**只含启用 skill 的投影视图**：
+- `SkillProjectionPaths`：`public`、`custom`、`legacy`、`integrations` 四个稳定分类根；
+- 普通用户投影位于 `{DEER_FLOW_HOME}/skills-view/...`（public 全局视图 + 每用户 custom/legacy/integrations 子视图）；受限子 agent 或策略化运行使用 per-thread 投影 `{paths.thread_skills_view_dir(thread_id, user_id)}`（`get_thread_skill_projection_paths`）；
+- 投影是**复制**而不是硬链接（`_copy_into_view` 注释：硬链接会让沙箱 bash 写入直接改到 canonical skill 文件，`PathMapping.read_only` 只拦工具不拦 `execute_command`）；复制前检查 symlink，拒绝逃出包绝对链接和指向外部/被省略 skill 的链接；
+- 投影更新在 `_projection_lock` 下原子替换（进程内 RLock + 跨进程 flock，含 `SkillProjectionPaths` 固定根）；
+- provider 侧：本地 provider 通过 `PathMapping` 把投影分类根挂载/映射到 `/mnt/skills/{public,custom,legacy,integrations}`；AIO 本地通过 bind mount；AIO 远程/其他上传型 provider 在 acquire/控制面通过 `sync_agent_skills` 上传投影（见 sandbox 笔记）；
+- 受限子 agent 使用 `SkillSandboxScope`（`(thread_id, available_skills)` 组合；provider 需要 `supports_agent_skill_isolation`，AIO 支持 `supports_lazy_agent_skill_isolation` 时延迟准备 `DeferredSkillView`，在首次工具使用时投影并 `sync_agent_skills`）；`DeferredSkillView` 共享一次准备的投影，并用 lease/recovery 语义保证沙箱不被提前释放；
+- 沙箱工具侧禁止访问 disabled skill：`ls`/`read_file` 等检查 `_is_disabled_skill_path`（传 user_id），即使文件在挂载里存在也阻断；`sandbox/search.py` 对 skills 根按挂载搜索并过滤。
+
+#### 4. 请求级 Secrets（`required-secrets`）
+
+- 调用方每次运行通过 `config.context.secrets` 传入 `{name: value}`（`extract_request_secrets`）；**服务端不保存**，subagent 不继承；
+- 只有当前激活/正在使用且声明了 `required-secrets` 的 skill，其名字才会被解析出值；`SkillActivationMiddleware` 每个 model call 重新计算 `__active_skill_secrets` 并替换上一轮的值，故密钥不会在 skill 失活后继续存在；
+- `secrets-autonomous`：默认 `true`，允许模型自主通过 `read_file` 加载 SKILL.md（in-context）时绑定 secrets；设为 `false` 时仅显式 `/slash` 激活才允许绑定；
+- `bash_tool` 读取 `read_active_secrets(context)` 作为当前命令的 `env` 注入；secret 值只出现在结构化 env 中，不进入 prompt、tool 参数、命令字符串、trace、checkpoint、audit journal；输出回传前 `mask_secret_values` 掩码；旧字段 `metadata.auth_token` 在 run 准入时被拒绝（`validate_run_metadata_secrets`）；
+- 未提供 required 的 secret（非 optional）时激活路径会按授权策略失败/提示，不会静默运行（具体回归见 `secret_context.py` / middleware 测试）。
+
+#### 5. 技能 prompt 缓存与刷新
+
+- `storage` 自身不缓存 catalog；prompt 层的 LRU 缓存（`agents/lead_agent/prompt.py` 的 `_enabled_skills_cache` / `_get_cached_skills_prompt_section`）是各 Gateway 进程间唯一可能不一致的 skill 状态；
+- 任何 mutation（`/api/skills` 增删改、安装、回滚、`skill_manage`）以及 `POST /api/skills/reload` 都会调用 `publish_skills_cache_reset()` 发布共享 marker 文件（`.skills-cache-reset.json` 等），其他 Gateway 进程通过 `SharedResetMarkerTracker` 轮询并失效缓存；
+- **活动 run 不受影响**：它使用启动时的 snapshot；新 run/后续请求才看到新列表（文档明确）；修改 SKILL.md 后：Capability Center “Reload skills” 或 `POST /api/skills/reload`，跨进程写入时注意共享 config 目录。
+- 用户自定义 skill 的 YAML 语法错误可在 Capability Center 看到诊断（`/api/skills/diagnostics/custom`，`skills/diagnostics.py`），但只覆盖 caller 拥有且 YAML 语法错误，其他加载失败看 Gateway logs。
+
+### E. 创建、安装、管理、安全扫描与历史
+
+#### 1. 三条管理入口
+- **HTTP API**（`app/gateway/routers/skills.py`）：`GET /api/skills`、`POST /api/skills/install`（`.skill` 上传）、`POST /api/skills/reload`、`/api/skills/custom` 列表/读取/更新/删除、`/api/skills/custom/{name}/history` / `rollback`、`export-manifest` / `export` 下载、`diagnostics/custom`；支持用户/权限隔离与 `custom_skill_mutation` 跨进程锁；
+- **`skill_manage` 工具**（仅 `skill_evolution.enabled` 时装配到工具列表）：`action` 支持 `create`、`patch`、`edit`、`delete`、`write_file`、`remove_file`；只允许编辑 `CUSTOM` skill（public/legacy/integration 只读，会给出“创建自己的同名版本以覆盖”的提示）；支持文件仅限 `references/`、`templates/`、`scripts/`、`assets/` 下的受控路径；
+- **Capability Center UI**：列表、安装/上传 `.skill`、编辑、删除、历史/回滚、Reload skills（见 docs/guide/skills-and-tools.md）。
+
+#### 2. 安装 `.skill` 归档（`installer.py` / `local_skill_storage.py`）
+- 后缀必须 `.skill`（ZIP 归档），安全解压（拒绝路径穿越/非法成员/危险 symlink/过大包），校验包结构与 frontmatter（`_validate_skill_frontmatter`），名称冲突抛 `SkillAlreadyExistsError`，非法包 `ValueError`（路由 400），其他错误 500 不泄露临时路径；
+- 限制：文件数/单文件/模型文件大小上限（`package_files.py`：`MAX_MODEL_FILES`、`MAX_MODEL_FILE_BYTES`、`MAX_MODEL_BYTES`），路径长度/深度/段长检查（兼容 Windows 限制），Windows 保留设备名拒绝；
+- 安装前运行安全扫描（见下）；成功后将 skill 树设为沙箱可读权限并触发投影/缓存刷新。
+
+#### 3. 安全扫描与 Review
+- **SkillScan 静态扫描**（`security_static_scanner.py`、`skills/skillscan/`）：确定性、离线，运行在模型扫描之前；扫描 `.skill` 归档和 agent 管理的 skill 写入；对 findings 证据做脱敏；规则变更要有正反用例（`skills/AGENTS.md:71-82`）；
+- **模型扫描**（`security_scanner.py:scan_skill_content`）：调用模型输出 `allow|warn|block`；对 executable 文件（`scripts/` 等）要求 `allow`；扫描输出不可解析/不可用/可执行内容不可用时 `block`（fail-closed）；block 写入被拒绝；
+- **Review 核心**（`skills/review/`）：只读、CLI/API 使用，**不执行被审查 skill 的脚本**，不 import `app.*`；`skills/public/skill-reviewer` 是内置 reviewer skill；
+- 扫描/静态检查失败在安装/保存时抛错（`SkillSecurityScanError` / `StaticScanBlockedError`，路由映射 400）。
+- 注意：**Export 不是 secret audit**（`skills/AGENTS.md:67-69`）：导出返回原始保存文件，相对路径和通用错误，不截断而是报告限制；不要把 secret 放进 skill 文件。
+
+#### 4. 历史、回滚、并发与写入安全
+- custom skill 的写操作在 `custom_skill_mutation(user, name)` 跨进程锁下执行（per owner），`skill_manage` 内还有 per `(user, skill)` 异步锁；
+- 每次创建/编辑/patch/删除/写文件/删文件追加一条 JSONL 历史记录（只按 `\n` 分割，Unicode 行分隔符保留在字段内；`append_history` 在文件锁下整条写入）；
+- 支持 `rollback` 到历史版本（路由/API）；
+- 写入用同目录临时文件 + 原子 replace，`newline=""` 保留精确 LF/CRLF（避免 Windows 文本模式转换），并授予沙箱可读权限；删除失败清理临时文件；
+- 自定义 skill 目录/名称写入禁止 Windows 保留名，读/删保持宽松以兼容旧版本创建的 skill。
+
+### F. Skills 常见问题与排查
+
+| 问题 | 原因/排查 |
+| --- | --- |
+| **Skill 不出现在模型列表/目录里** | 目录放错（public 在 `skills/public/<name>/SKILL.md`，用户 custom 在 `{DEER_FLOW_HOME}/users/<user_id>/skills/custom/<name>/SKILL.md`）；`SKILL.md` 缺失或不是文件；frontmatter 非法（名称/描述/未知字段/YAML 重复 key/描述含 `<>`/超过长度）；被禁用（`_skill_states.json` 或 `extensions_config.json` 中 `skills.<name>.enabled=false` 或 extensions_config 读失败导致全部禁用的 fail-closed）；缓存未刷新（调用 `POST /api/skills/reload` / Capability Center Reload）；Agent 的 `skills` allowlist/授权过滤不包含它；`skills.deferred_discovery` 开启时 prompt 只有名字（需 `describe_skill` 查） |
+| **用户看不到公共/旧技能** | `legacy` 只对“尚无自定义 skill”的用户回退可见；用户创建过自定义 skill 后全局 `skills/custom` 旧技能不再回退；public 是否启用由 `extensions_config.json` 控制；集成技能来自 `integrations/skills/{provider}` |
+| **`/skill-name` 没激活** | 名字必须是 registry 中的规范名（frontmatter `name`，通常也等于目录名）；消息必须以 `/` 开头且匹配 slash 解析规则；需要 `skill:activate` 权限（authorization enabled 时可能被拒）；显式引用数限制 1..16；被禁用的 skill 不可激活；当前 run 可能使用旧的 skill snapshot |
+| **`required-secrets` 没有注入** | 请求没有在 `config.context.secrets` 传对应名字；skill 未激活（或 `secrets-autonomous: false` 且不是 `/slash` 激活）；`required-secrets` 名称不是合法 POSIX 环境变量名（会被丢弃并 warning）；optional 标记错误；subagent 不继承 secrets；只有 bash 子进程环境注入，其他工具没有；secret 值不落盘/不写日志，不要去 checkpoint 或 metadata 找 |
+| **`allowed-tools` 没限制工具** | 预期行为：它只是兼容元数据（Agent Skills 标准），DeerFlow 的权限由 Agent `tools`/`disallowed_tools`、authorization、guardrail、tool approval 决定 |
+| **改了 SKILL.md 但模型行为没变** | 活动 run 保留原 snapshot；新 run 需要刷新 prompt 缓存：`POST /api/skills/reload` / Capability Center Reload skills（mutation 会自动发布跨进程 reset marker）；确认改的是用户自己的 custom skill、不是只读 public/legacy/integration；多 Gateway 共享 config 目录才看得到 marker |
+| **自定义 skill 在沙箱里看不到/“文件是旧版本”** | 投影只包含启用 skill，且是复制到 `skills-view`/thread view 后再挂载或上传；检查 provider 是否支持技能隔离/`sync_agent_skills`、受限 subagent 的 `available_skills` 范围、投影重建是否完成（`reload`/重新 acquire）；确认写的是投影而非宿主原文件 |
+| **无法编辑/删除技能** | public/legacy/integrations 只读（`ensure_custom_skill_is_editable`），只能创建自己的 custom 版本；`skill_manage` 需 `skill_evolution.enabled`；路由/权限需要 `skill:activate` 或 management 权限；skill 名称冲突/Windows 保留名不能创建 |
+| **安装 `.skill` 失败** | 不是 `.skill`/非法 ZIP、解压安全校验失败、frontmatter 非法、名称已存在、包超大小/文件数/路径长度限制、SkillScan 或模型扫描 block；看 Gateway 日志/响应错误；`skills/custom` 已存在同名先删或换名 |
+| **Skill 文件内容含 `<`/`>` 校验失败** | description 禁止尖括号；正文可以正常使用 Markdown/HTML，但模型可见内容会做标签中和；不要把外部内容直接拼进 description |
+| **YAML 语法报错提示行号** | Capability Center diagnostics 给出包内相对文件、行列与“值含冒号需加引号”提示；修正后 Reload skills；frontmatter 只用 `frontmatter.py` 规则 |
+
+### G. 面试问答（Skills 方向）
+
+#### Q1：Skill 是什么？和 Tool / MCP 有什么区别？
+
+**参考回答**：
+- **Tool** 是模型可以调用的可执行函数（有 JSON schema、运行时执行、返回 ToolMessage）；**Skill** 是给模型看的“工作流说明书” `SKILL.md`（Markdown + YAML frontmatter），模型通过 `read_file` 或 `/slash` 激活后按步骤调用已有工具、组织输出。
+- Skill 不是权限边界：`allowed-tools` 只是元数据，真正的权限在 Agent 配置、authorization、guardrail、approval 和工具自身校验；Skill 也不能替代代码校验。
+- MCP 是外部工具协议；Skill 可以把 MCP 工具/普通工具编排成复杂流程。实际项目常见：工具负责“查数据/算数/改文件”，Skill 负责“先澄清→查哪个工具→引用来源→输出格式”。
+
+#### Q2：一个 SKILL.md 的格式和校验规则是什么？
+
+**参考回答**：
+- frontmatter 必须存在且是 YAML mapping；允许字段：`name`、`description`、`license`、`allowed-tools`、`argument-hint`、`required-secrets`、`secrets-autonomous`、`metadata`、`compatibility`、`version`、`author`，未知字段拒绝；
+- `name`：小写字母/数字/连字符，≤64，不能首尾 `-` 或连续 `--`；创建/安装时不能是 Windows 保留设备名且必须与目录名一致；
+- `description`：非空、≤1024、不能含 `<`/`>`；
+- `allowed-tools`：字符串（空格分隔，常见别名归一化）或 list；只是兼容元数据，不控制 DeerFlow 权限；
+- `required-secrets`：list，元素为字符串或 `{name, optional}`，名称必须 POSIX env 名；`secrets-autonomous` bool 默认 true；
+- YAML 用唯一键 SafeLoader，拒绝重复键；BOM 容忍；`frontmatter.py` 是唯一解析器，运行时加载/安装/review 共用，避免三处规则漂移。
+
+#### Q3：Skills 有哪些来源/存放位置？用户隔离是怎么做的？
+
+**参考回答**：
+- 四类：`public`（仓库 `skills/public/`，只读）；`custom`（`{DEER_FLOW_HOME}/users/{user_id}/skills/custom/<name>/`，可编辑）；`legacy`（全局 `skills/custom/` 旧技能，对尚无自定义技能的用户只读回退可见，用户有 custom 后 shadow 消失）；`integrations`（全局 `{DEER_FLOW_HOME}/integrations/skills/{provider}/`，托管只读）。
+- `UserScopedSkillStorage` 按用户重定向 custom 路径；enabled 状态：public 存在 `extensions_config.json` 的 `skills` 下，custom/legacy 存在用户目录 `_skill_states.json`，两者 AND（extensions 读取失败 fail-closed 全部禁用）。
+- 沙箱中统一投影到 `/mnt/skills/{public,custom,legacy,integrations}`（或配置 `skills.container_path`），通过 PathMapping/bind mount/`sync_agent_skills` 暴露，隐藏目录跳过、每个含 `SKILL.md` 的目录是包边界（嵌套不注册）。
+
+#### Q4：Skill 的发现和激活流程是什么？
+
+**参考回答**：
+- **默认全量模式**：`get_skills_prompt_section` 把启用 skill 的 name/description/category/容器路径放进 `<available_skills>`，禁用项放进 `<disabled_skills>` 警示；模型按描述匹配并 `read_file` 读取 SKILL.md。
+- **延迟发现（`skills.deferred_discovery: true`）**：prompt 只放 `<skill_index>` 名字列表；新增 `describe_skill` 工具，支持 `select:` 精确名字、`+prefix` 必含词、普通关键词意图匹配（≤5 个结果/256 字符），并做 `skill:activate` 授权过滤；模型按需获取元数据后再 `read_file`。
+- **斜杠激活**：用户输入 `/skill-name`（或 `skill_references` 列表）→ `SkillActivationMiddleware` 校验名字并把完整 SKILL.md 作为隐藏提醒注入本轮模型请求（不写 graph state），同一 run 后续调用重放，激活侧效应只执行一次；需要 `skill:activate` 权限。
+- prompt 层有按 config/user 的缓存，所有 mutation/reload 通过共享 reset marker 跨进程失效；活动 run 保持旧 snapshot。
+
+#### Q5：Skill 是怎么进入沙箱的？受限 Subagent 怎么隔离技能？
+
+**参考回答**：
+- `skills/projection.py` 只把启用 skill 物化成投影视图（`public/custom/legacy/integrations` 四个根），在进程内锁 + 跨进程 flock 下原子替换；复制而非硬链接，防止沙箱 bash 通过投影改到 canonical 文件；复制前拒绝逃出包的 symlink。
+- 本地 provider 用 PathMapping，AIO 本地用 bind mount，上传型远程 provider 通过 `sync_agent_skills`；容器内路径是 `skills.container_path`（默认 `/mnt/skills`）。
+- 受限 subagent 使用 `SkillSandboxScope`（thread_id + available_skills）和 per-thread 投影；provider 需要 `supports_agent_skill_isolation`（AIO 支持 lazy 视图和 skill view pinning）；`DeferredSkillView` 在首次工具使用时准备投影并 `sync_agent_skills`，通过 lease 保证共享/释放正确；沙箱工具会阻断 disabled skill 路径。
+
+#### Q6：`required-secrets` 的请求级密钥是怎么保护的？
+
+**参考回答**：
+- 调用方每次请求在 `config.context.secrets` 提供 `{name: value}`，服务端不存储；只有激活且声明了 `required-secrets` 的 skill 名字会被绑定；`secrets-autonomous: false` 时只允许显式 `/slash` 激活绑定，模型自主读取 SKILL.md 不自动绑定。
+- `SkillActivationMiddleware` 每个 model call 重新计算 `__active_skill_secrets`（替换上一轮），`bash_tool` 通过 `read_active_secrets` 把值作为结构化 env 传给 `execute_command`（不拼命令字符串、不进 prompt/tool 参数/trace/checkpoint/audit journal）；输出前 `mask_secret_values` 掩码；旧 `metadata.auth_token` 在 run 准入时拒绝；subagent 不继承。
+- 加分：密钥值不能通过日志/事件/tool 结果泄漏，代码里有专门的 redaction 和测试覆盖。
+
+#### Q7：Skill 的创建、安装、历史与安全扫描流程？
+
+**参考回答**：
+- 管理入口：`/api/skills` 路由（列表/CRUD/导出/历史/回滚/安装/重载）和 `skill_manage` 工具（`skill_evolution.enabled` 时启用，动作 create/patch/edit/delete/write_file/remove_file，只允许 CUSTOM，支持文件限 `references/templates/scripts/assets`）。
+- `.skill` 安装：ZIP 安全解压（拒绝穿越/坏文件/路径长度/等）、frontmatter 严格校验、名称冲突检测；安装前执行 SkillScan 离线确定性静态扫描 + 模型安全扫描（block 拒绝）；executable 文件必须 allow；扫描不可用时 fail-closed。
+- 写入：`custom_skill_mutation` 跨进程锁 + per-user/skill 锁，原子 replace、`newline=""` 保留 LF，沙箱可读权限；每次变更写 JSONL 历史，支持 rollback；导出返回原始文件（不是 secret audit）。
+- 安全：Review 核心只读、不执行 skill 脚本；SkillScan findings 证据脱敏；public/legacy/integration 只读。
+
+#### Q8：修改 Skill 后为什么模型行为没变？怎么刷新？
+
+**参考回答**：
+- 原因：prompt 层有缓存（`_enabled_skills_cache` / `_get_cached_skills_prompt_section`），活动 run 使用启动时 snapshot，不会中途更新；或者改的是只读 public/legacy/integration 而不是用户 custom；或者当前 Gateway 没看到跨进程 reset marker（多进程共享 config/home 目录）。
+- 解决：Capability Center → Reload skills 或 `POST /api/skills/reload`；正常 mutation 路由/`skill_manage` 会自动 `publish_skills_cache_reset`；等当前 run 结束或新开 run；确认 skill enabled 状态。
+- 如果沙箱里看到的文件还是旧的：检查投影重建/`sync_agent_skills` 和 provider 的挂载方式（投影是复制视图，不是直接挂宿主 custom 目录）。
+
+#### Q9：Skill 和 Tool 的配置/权限边界如何区分？`allowed-tools` 为什么没用？
+
+**参考回答**：
+- Tool 的可用性由 `config.yaml tools:`、Agent 工具范围、authorization/RBAC、guardrail、approval 和工具内部校验共同控制；Skill 只是模型阅读的流程/提示资产，通过 prompt/`read_file` 或 slash 注入提供指引。
+- `allowed-tools` 从 Agent Skills 标准引入，用于兼容导出/其它框架；DeerFlow 明确将其作为兼容元数据，不据此过滤或拒绝工具（`skills/AGENTS.md`、prompt 里都写明了）；权限不能依赖 skill 文件，必须由 host 侧配置与授权保证。
+- 同样 `required-secrets` 的注入也由运行上下文与 middleware 控制，不是 Skill 能自行索取的权限。
+
+#### Q10：如果 Skill 不出现在模型上下文或 `/slash` 不生效，怎么排查？
+
+**参考回答**（分层排查）：
+1. 文件位置：public 在 `skills/public/<name>/SKILL.md`，用户 custom 在 `{DEER_FLOW_HOME}/users/<user_id>/skills/custom/<name>/SKILL.md`；确认 `SKILL.md` 是文件；
+2. 校验：frontmatter 必填/字段名/name 规则/description 尖括号/长度/重复 YAML key；看 Capability Center diagnostics 或 Gateway logs；
+3. 启用与隔离：`_skill_states.json` / `extensions_config.json` 是否 enabled；`legacy` 是否被用户的 custom 目录 shadow；Agent 的 `available_skills`/授权过滤；
+4. 刷新：Reload skills / `POST /api/skills/reload`；确认活动 run 是否还在用旧 snapshot；
+5. 模式：`deferred_discovery` 开启时 `<skill_index>` 只有名字，需要 `describe_skill`；确认 `describe_skill` 是否被 `skill:activate` 权限过滤；
+6. `/slash`：名字是否 registry 规范名、是否有 `skill:activate` 权限、是否超过 1..16 引用限制、是否 disabled；
+7. 沙箱侧：确认 provider 的技能投影/挂载与 `sync_agent_skills` 已执行，尤其受限子代理的 `SkillSandboxScope`。
