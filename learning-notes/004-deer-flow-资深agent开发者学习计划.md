@@ -4,6 +4,26 @@
 
 ---
 
+## 推荐学习顺序：核心机制列表（当前进度与下一步）
+
+> 截至 2026-12-29，已沉淀学习笔记 001–032；下表按依赖关系给出核心机制的学习顺序，并标注当前状态，便于直接看「下一步学什么」。详细源码/产出见文末「补充（2026-12-29）」。
+
+| 顺序 | 核心机制 | 先看笔记 | 状态 | 下一步动作 |
+| --- | --- | --- | --- | --- |
+| 1 | 环境、工具链与仓库导航（make/uv/AGENTS/CI 范围判定） | 001、002、003、031、032 | ✅ 已完成 | 温习即可 |
+| 2 | 设计理念与 Harness/App 分层（契约先行、provider、扩展、包地图） | 025、026、027、028、029、030 | ✅ 概念已学，**033 已产出** | 读完 [033](033-Harness与App边界及包依赖地图.md)，可做依赖地图自测 |
+| 3 | 社区能力组件（sandbox、knowledge、tools/skills、MCP/subagents、browser/computer） | 007–010、014、015、018–024 | ✅ 已覆盖主要用法与机制 | 按业务需要回查源码 |
+| 4 | Agent Runtime 一次完整 Run 链路与面试级要点 | 012、022 | ✅ 概念已学，**034 已产出** | 读完 [034](034-Runtime骨架源码走读-RunManager-worker-StreamBridge-Store-events-checkpointer.md)，可做实验与自测题 |
+| 5 | 中间件链源码：builder + 洋葱执行顺序 + 扩展 Contributions | 012、017、027 §5.1、003 | ⏳ 待深入 | 读 builder 与 `extensions/{placement,injection,anchors,ordering,isolation}.py` + 测试 → **035** |
+| 6 | 子 Agent 差异化挂载 + ThreadState Reducer | 015、022 | ⏳ 待深入 | 对比两套 builder + `agents/thread_state.py` reducers → **036** |
+| 7 | Guardrails / Authz / Approvals / Sanitization 治理边界 | 017 | ⏳ 待深入 | 读 `GUARDRAILS.md`、`guardrails/`、`authz/`、`approvals/` 与清洗类中间件 → **037** |
+| 8 | 记忆与摘要深层数据流（历史 / 压缩 / 长期记忆） | 022 相关问答、007–010 背景 | ⏳ 待深入 | 读 `agents/memory/`、`memory_middleware.py`、`summarization_middleware.py` 与 DeerMem 等后端 → **038** |
+| 9 | 可观测性：Tracing + Runtime Journal + Token 计量 | 022、030 | ⏳ 待深入 | 读 `tracing/`、`runtime/journal.py`、`events/*`、token usage 中间件 → **039** |
+
+**下一步建议**：033、034 已完成（见 [033 - Harness / App 边界与包依赖地图](033-Harness与App边界及包依赖地图.md)、[034 - Runtime 骨架源码走读](034-Runtime骨架源码走读-RunManager-worker-StreamBridge-Store-events-checkpointer.md)）；接下来进入 **035（中间件链）** → **036（子 Agent/Reducer）** → **037（治理层）** → **038（记忆）** → **039（可观测性）**。其中 037 与 038 可按兴趣互换（安全优先先 037，记忆质量优先先 038）；039 放最后作为横切视角，把前面学到的 run events / middleware / StreamBridge 串成一张图。
+
+---
+
 ## 0. 先明确：什么样算「掌握」
 
 不要以「读完多少文件」为目标，以下面 6 个能力作为达标标准：
@@ -672,3 +692,72 @@ auth:
 - **知识库和 Auth 要深读，但按“契约/流程/测试”读，目标是自己能写 provider、能排认证故障，不用逐行背源码；**
 - **接下来最重要的是 Runtime/Agent 组装/Middleware 这条 Agent 核心链路**，其次 Tools/Skills/MCP/Subagents/Sandbox、Memory/上下文、持久化与流式、前端集成、测试评测；
 - 学习方式继续保持「读一点 → 改一点 → 写测试 → 记笔记 → 做业务 demo」，避免只看不写。
+
+---
+
+## 补充（2026-12-29）：运行时骨架与治理机制专题——覆盖对照与推荐学习顺序
+
+> 背景：已学完 001–032 号笔记（详见 [README](README.md)），对 community provider、sandbox、extensions、契约测试、pytest/CI 等已有系统笔记。下面给出待补专题的覆盖对照、源码核对版核心结论与修订后的学习顺序。**遇到二手总结时以源码、`AGENTS.md` 与测试为准。**
+
+### 1. 已有笔记覆盖对照
+
+| 专题 | 已有笔记 | 还缺什么（建议新写笔记） |
+| --- | --- | --- |
+| Harness / App 物理分层 | 025（设计理念）、026/028（扩展归属与包地图）、003（AGENTS 导航）、001/002 | 代码级依赖地图：harness/app 包依赖、`test_harness_boundary.py`、`harness/AGENTS.md`、`runtime/user_context.py` 等边界抽象 |
+| `runtime/`（RunManager / Store / StreamBridge） | 012（一次完整 Run 链路）、022（Runtime 面试题：Run 状态机、ownership/lease、StreamBridge/SSE/gap、RunJournal/EventStore、checkpoint） | 源码走读：`runtime/AGENTS.md`、`runs/manager.py`、`runs/worker.py`、`stream_bridge/*`、`events/*`、`store/*`、`checkpointer/*`、`journal.py` |
+| 中间件链与 Contributions | 012（链装配）、017（middleware/guardrail）、027 §5.1（Placement/锚点/注入/ordering/isolation 很详细）、003 | 当前真实 builder 的完整走读与 hook 执行语义（见下方「关键结论」） |
+| Guardrails 独立治理 | 017 部分内容 | **明显缺口**：`GUARDRAILS.md`、`guardrails/*`、`authz/*`、`approvals/*`、sanitization/PII/safety 中间件的职责边界 |
+| 记忆与摘要 | 022 问答提到记忆；007–010 是知识库（RAG）而非长期记忆子系统 | **明显缺口**：`agents/memory/AGENTS.md`、`docs/guide/memory.md`、`MemoryMiddleware`、`SummarizationMiddleware`、`MemoryManager` 与 backends（deermem 为主） |
+| 可观测性（Tracing + Journal） | 022 有 RunJournal/EventStore 概念、030 讲过事件契约 | **明显缺口**：`tracing/{factory,metadata,monocle,sanitization}.py`、`runtime/journal.py`、`runtime/events/*`、token usage/budget 中间件 |
+| 子 Agent 差异化挂载 & Reducer | 015（subagents）、022（runtime 问答） | 源码级对比 `build_lead_runtime_middlewares` vs `build_subagent_runtime_middlewares` vs `lead_agent/agent.py::build_middlewares`，以及 `agents/thread_state.py` 的 `Annotated[..., merge_*]` reducers |
+
+### 2. 关键结论速记（源码核对版）
+
+- **中间件链组成**：共享 `_build_runtime_middlewares()` 分三段构建（outer_wrappers / thread_hooks / tail）→ `build_lead_runtime_middlewares()`；Lead 在 `agents/lead_agent/agent.py::build_middlewares()` 追加 lead 专属中间件（TokenUsage、Summarization、Todo、ViewImage、SubagentLimit、RunInputReplan、TokenBudget、ContextBudget、TerminalResponse、ComputerTakeover、Clarification、RunInput 等），最后 `compose_with_extensions()` 合并扩展贡献。学习时关注 builder 顺序与 `extensions/ordering.py` 的不变量，不要记固定数量。
+- **Clarification 位置**：注释约定 `ClarificationMiddleware` 应靠后（用于在模型触发澄清时拦截/移除同批其他工具调用），但之后仍可能按条件追加 `RunInputMiddleware` 和扩展贡献；其位置由 builder 顺序 + 语义锚点（`Placement`、`ordering.py`）约束。
+- **扩展 Contributions 与 hook 语义**：贡献位置用 `Placement`（`MODEL_LOGICAL` / `MODEL_PHYSICAL` / `TOOL_VISIBLE` / `TOOL_RAW` / `STANDARD`）+ `AgentScope`；同一位置按 `(order, 注册顺序)` 排序，`order` 越小越在外层。`before_model`/`wrap_tool_call` 等是 LangChain middleware hook；`after_model`/`after_agent` 多为逆序派发，wrap hook 是“外层进入→内层→handler→原路返回”的洋葱模型，具体以 builder 注释、`extensions/{placement,injection,anchors,ordering,isolation}.py` 与测试（`test_extension_ordering.py`、`test_extension_placement_guarantees.py`、`test_extension_injection.py`）为准。
+- **Store / 长期记忆 / 文件 / MCP 会话池各司其职**：`runtime/store` 是 LangGraph `BaseStore` 工厂（memory/sqlite/postgres），做命名空间键值存储；长期记忆在 `agents/memory/`（后端 deermem/honcho/mem0/noop/openviking 可插拔）；上传文件在 `uploads/`；Skill 存储/元数据在 `skills/`；MCP 缓存/会话池在 `mcp/cache.py`、`session_pool.py`。
+- **StreamBridge**：负责 run 事件流分发、断线重连缓冲和多订阅者 fan-out；`stream_bridge.type=memory` 仅单进程，多 worker 部署需用 `redis`（Redis 端还处理 producer lease / END 恢复）。run 所有权/lease、HITL 审批状态各有独立模块与持久化。
+- **Guardrails 职责**：当前 `deerflow/guardrails/` 是 **pre-tool-call 授权中间件**——`GuardrailMiddleware.wrap_tool_call` 调 `GuardrailProvider.evaluate`，返回 `GuardrailDecision(allow, reasons)`，默认 `fail_closed=True`（provider 异常阻断，可配 fail-open 放行并告警），内置 `AllowlistProvider`，可接授权 adapter/自定义/TypeSafe provider，并向 RunJournal 记录授权结果。输入/输出内容清洗在另外的中间件（`InputSanitizationMiddleware`、`ToolResultSanitizationMiddleware`、`PiiRedactionMiddleware`、`SafetyFinishReasonMiddleware`、`ModelLengthFinishReasonMiddleware` 等）；人工审批走 `approvals/` 与 HITL。
+- **记忆系统**：`MemoryManager` 契约 backend-agnostic（不假设 facts 模型）；`MemoryMiddleware` 是顶层入口；DeerMem 使用 `.retrieval/` 下的 SQLite FTS5 检索适配器（默认，可换 custom factory 或禁用），facts 是 DeerMem 的存储模型，`scope == "project"` 出现在 DeerMem updater 逻辑中；其他后端（honcho/mem0/openviking/noop）实现不同。三层要分清：对话历史（State/Checkpointer）、上下文压缩（Summarization + durable context）、长期记忆（MemoryMiddleware → Manager → backend）。
+- **主/子 Agent 差异化**：`build_subagent_runtime_middlewares` 传 `include_uploads=False`；summarization/todo 等 lead 专属中间件在 `agent.py` 追加；子代理也有自己的专属中间件（SkillActivation、ViewImage、MCP routing/deferred filter、LoopDetection、TokenBudget、ModelLength/Safety、DurableContext 等）。应直接对比两套 builder 源码与 `agents/thread_state.py` 中 `Annotated[..., merge_*]` reducers（sandbox/artifacts/todos/goal/viewed_images/delegations/skill_context/tool_artifacts 等）。
+- **Harness/App 分界**：产品入口/HTTP/渠道/CRUD 归 App（`backend/app/`），与入口无关的运行时机制归 Harness（`backend/packages/harness/deerflow/`）；harness 不得 import app，由 `test_harness_boundary.py` 在 CI 强制。harness 内也有 `runtime/user_context.py`、`mcp_scope.py` 等与 HTTP 无关的用户上下文抽象。
+
+### 3. 修订后的学习顺序
+
+建议把「子 Agent 差异化挂载 + Reducer」放在中间件之后（与中间件链、ThreadState 强相关），并把每步与已有笔记衔接：
+
+| 步骤 | 专题 | 已有笔记（先看） | 源码/文档 | 产出 |
+| --- | --- | --- | --- | --- |
+| 1 | **Harness / App 边界与包结构地图** | 025、026、028、003、`backend/AGENTS.md`、`harness/AGENTS.md` | `test_harness_boundary.py`、`packages/harness/pyproject.toml`、`runtime/user_context.py` | 一页依赖图 + “新功能写 harness 还是 app”判定清单 |
+| 2 | **`runtime/` 骨架**（RunManager / worker / StreamBridge / Store / events / checkpointer / leases） | 012、022（先对照概念，避免重复） | `runtime/AGENTS.md`、`runs/manager.py`、`runs/worker.py`、`stream_bridge/{base,memory,redis}.py`、`events/*`、`store/*`、`checkpointer/*`、`journal.py` | 区分 State / Store / Journal & RunEventStore / 长期记忆 / 文件上传 / MCP 会话池；画一次 run 的模块调用图 |
+| 3 | **中间件链：builder + 洋葱模型 + 扩展 Contributions** | 012、017、027 §5.1、003 | `tool_error_handling_middleware.py::_build_runtime_middlewares`/`build_lead_runtime_middlewares`/`build_subagent_runtime_middlewares`、`lead_agent/agent.py::build_middlewares`、`extensions/{placement,injection,anchors,ordering,isolation}.py`、`tests/test_extension_ordering.py`、`test_extension_placement_guarantees.py`、`test_extension_injection.py` | Lead/Subagent 中间件差集表 + hook 执行顺序图 + `Placement`/ordering 约束 |
+| 4 | **子 Agent 差异化挂载 + Reducer 状态合并**（建议从原路线末尾提前） | 015、022 | 对比两套 builder 与 `agent.py` 追加项；`agents/thread_state.py` 的 `Annotated[..., merge_*]` reducers（sandbox/artifacts/todos/goal/viewed_images/delegations/skill_context/tool_artifacts 等） | “ThreadState 字段—Reducer 合并策略—谁写入”表 |
+| 5 | **Guardrails / Authz / Approvals 治理层**（可与 6 互换） | 017 | `backend/docs/GUARDRAILS.md`、`guardrails/{provider,middleware,builtin}.py`、`authz/*`、`approvals/*`、`input_sanitization_middleware.py`/`tool_result_sanitization_middleware.py`/`pii_redaction_middleware.py`/`safety_finish_reason_middleware.py` | guardrails（工具调用前授权）vs approvals（HITL）vs sanitization/PII（内容清洗）vs safety finish reason 边界对照 |
+| 6 | **记忆与摘要深层数据流** | 022 相关问答、007–010 背景 | `agents/memory/AGENTS.md`、`docs/guide/memory.md`、`memory_middleware.py`、`summarization_middleware.py`、`agents/memory/manager.py` 与 backends（deermem 为主，另看 honcho/mem0/openviking 的 README/config）；`memory/prescreen`、`memory/signals` 扩展点 | 区分对话历史（State/Checkpointer）、上下文压缩（Summarization + durable context）、长期记忆（MemoryMiddleware → Manager → backend，DeerMem Facts/FTS5/scope）；画数据流图 |
+| 7 | **可观测性：Tracing + Runtime Journal + Token 计量**（放最后作为横切视角） | 022、030 | `tracing/AGENTS.md`、`tracing/{factory,metadata,monocle,sanitization}.py`、`runtime/journal.py`、`runtime/events/*`、`contracts/run_event_stream_contract.json`、token usage/budget 中间件、`docs/guide/observability.md` | 一次 run 的 “Trace span + Journal 事件 + SSE 帧”三线对照图 |
+
+**顺序说明**：
+
+- 第 1、2 步决定系统整体架构判断力，必须最前；
+- 第 3 步（中间件）与第 4 步（子 Agent 差异 + Reducer）是同一层知识，连续学习能立刻互相验证，避免与前面的中间件/State 知识脱节；
+- 第 5、6 步是建立在前述 hook/runtime 之上的治理与数据流专题，顺序可互换（安全优先先学 Guardrails，记忆质量优先先学 Memory）；
+- 第 7 步可观测性横跨所有模块，放最后最容易把前面学到的 `run events`、`middleware`、`StreamBridge` 串成一张图。
+
+### 4. 学习方式与验收标准（每个专题统一）
+
+1. 先读对应 `AGENTS.md` + 相关笔记，梳理“设计约束与原因”；
+2. 再读关键源码（按上表路径），用调试/测试验证（如 `uv run pytest tests -q -k "..."`）；
+3. 每个专题至少产出一页笔记：架构/时序图（ASCII 或 Mermaid）、关键文件与函数（含路径:行号）、设计约束与反例、自测题；
+4. 至少做一个最小实验/改一处代码并写测试，避免只看不写；
+5. 遇到二手总结（包括本文旧补充）先回源码核对，以 `AGENTS.md` 与测试为准。
+
+**专题建议笔记编号（供后续续写）**：
+
+- `033` Harness/App 边界与包依赖地图
+- `034` Runtime 骨架源码走读（RunManager/worker/StreamBridge/Store/events/checkpointer）
+- `035` 中间件链 builder、洋葱执行顺序与扩展 Contributions
+- `036` 子 Agent 差异化挂载与 ThreadState Reducer
+- `037` Guardrails / Authz / Approvals / Sanitization 治理边界
+- `038` 记忆系统与摘要数据流（含 DeerMem Facts/FTS5/scope 与可插拔后端）
+- `039` 可观测性：Tracing、RunJournal/RunEventStore 与 Token 计量
