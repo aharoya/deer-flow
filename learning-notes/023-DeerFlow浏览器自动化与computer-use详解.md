@@ -24,10 +24,12 @@
 - [三、路线 B：Computer Use（桌面应用驱动）](#三路线-bcomputer-use桌面应用驱动)
   - [3.1 定位与启用条件](#31-定位与启用条件)
   - [3.2 架构与分层](#32-架构与分层)
+  - [3.2.1 包边界：deerflow/computer 与 community/cua 为什么拆成两个包](#321-包边界deerflowcomputer-与-communitycua-为什么拆成两个包)
   - [3.3 工具面](#33-工具面)
   - [3.4 会话键、租约与控制器状态机](#34-会话键租约与控制器状态机)
   - [3.5 观察机制：为什么屏幕内容不落盘](#35-观察机制为什么屏幕内容不落盘)
   - [3.6 动作执行与两个后端](#36-动作执行与两个后端)
+    - [3.6.1 后端实现清单、新增后端步骤与开源可替换生态](#361-后端实现清单新增后端步骤与开源可替换生态)
   - [3.7 人工接管与实时流](#37-人工接管与实时流)
   - [3.8 密钥输入](#38-密钥输入)
   - [3.9 开源组件、许可证与打包策略](#39-开源组件许可证与打包策略)
@@ -678,6 +680,60 @@ flowchart TB
 
 两个后端都继承 [`driver_calls.py`](../backend/packages/harness/deerflow/community/cua/driver_calls.py) 的 `CuaDriverBackend`，共享工具名白名单、参数/结果解析、PNG 尺寸解析、错误码映射和 effect 归一化。
 
+#### 3.2.1 包边界：`deerflow/computer` 与 `community/cua` 为什么拆成两个包
+
+两者是同一套 Computer Use 能力的**两层**：`deerflow/computer/` 是框架核心的通用运行时契约与控制机制，`community/cua/` 是可替换的社区 CUA 后端与工具实现。
+
+**`deerflow/computer/` —— 核心层（框架内置，不依赖具体 CUA 厂商）**
+
+| 文件 | 职责 |
+| --- | --- |
+| `backend.py` | 后端无关契约：`ComputerBackend` 抽象基类，以及 `Frame`、`Observation`、`ObserveRequest`、`ActionRequest`、`ActionOutcome`、`HumanInputEvent`、`BackendCapabilities` 等数据模型 |
+| `session.py` | 进程内会话管理：`ComputerSessionManager`（按 `user_id + thread_id + thread_incarnation` 隔离）、`ComputerSession`、`ComputerLease` 同意租约、`ComputerScope`（full / observe_only）、`ControllerState`（idle / agent / human）与控制器仲裁、epoch 失效机制、观察缓存 `StoredObservation`/`InjectionView` |
+| `middleware.py` | 两个 AgentMiddleware：`ComputerObservationMiddleware`（在 `wrap_model_call` 中把观察结果临时注入模型调用，不写入 `ToolMessage`/`ThreadState`，并标记 `hide_from_ui`）和 `ComputerTakeoverMiddleware`（人工接管 human → idle，递增 epoch 使旧快照失效） |
+| `policy.py` | 准入策略：`registration_blockers()`（`computer_use.enabled`、HITL 审批配置、单进程限制）、`local_driver_refusal()`（生产环境 / 多用户 / 多进程禁止本地驱动）、`model_accepts_images()` 等 |
+| `errors.py` | 统一错误码 `ComputerErrorCode` 与固定用户文案（脱敏） |
+| `fake.py` | `FakeComputerBackend`，测试用假后端 |
+
+依赖方向：Gateway 路由（`app/gateway/routers/computer.py` 的会话状态、撤销、WebSocket 实时流）、Lead Agent 装配（`agents/lead_agent/agent.py` 挂载两个 middleware）、工具装配都直接依赖 `deerflow.computer`；它**不 import 任何 cua 实现**。
+
+**`community/cua/` —— Provider 层（社区实现，可替换）**
+
+| 文件 | 职责 |
+| --- | --- |
+| `__init__.py` | 工厂 `create_computer_backend(cfg, lease, config)`：按 `computer_use.backend` 构造 `remote_cua` 或 `local_cua_driver` 后端 |
+| `local_backend.py` | `CuaLocalDriverBackend`：通过有界子进程运行内嵌 `cua-driver` 驱动，控制本机桌面 |
+| `remote_backend.py` | `CuaRemoteBackend`：通过 HTTP JSON-RPC 调用外部 `cua-spacesd` 远程桌面运行时（含协议陷阱：`DELETE /mcp` 的 header 组合） |
+| `driver_calls.py` | 与 cua-driver 工具映射、错误码归一化、观察结果解析（`ALLOWED_DRIVER_TOOLS`、`REQUIRED_DRIVER_TOOLS`、`CuaDriverBackend` 等） |
+| `installer.py` | 固定版本（`PINNED_CUA_DRIVER_VERSION = "0.68.0"`）、SHA-256 校验的 cua-driver wheel 安装器与懒加载 |
+| `status.py` | `computer_setup_status()` 就绪检查与 blockers 投影（供能力中心和 `/api/features` 使用） |
+| `mcp_detection.py` | 检测用户是否把裸 `cua-driver mcp` 配成 MCP server，多用户部署下告警（会绕过同意租约、控制器仲裁和截图隔离） |
+| `tools.py` | `build_computer_tools(config, ...)`：构建 `computer_*` 工具（见 3.3），校验 runtime/thread/授权并调用核心会话与后端 |
+
+**运行时协作关系**：
+
+```
+模型调用 computer_* 工具（community/cua/tools.py 构建）
+   → 校验 runtime/thread/授权，通过 get_computer_session_manager() 拿核心会话（deerflow/computer/session.py）
+   → 会话校验同意租约 scope、控制器状态、epoch
+   → create_computer_backend()（community/cua/__init__.py）按配置选 local_cua_driver 或 remote_cua
+   → 调具体后端执行 observe / click / type...
+   → 观察结果只存进 ComputerSession 内存
+   → ComputerObservationMiddleware（deerflow/computer/middleware.py）在模型调用时临时注入
+   → 用户在 Web 端接管/撤销 → ComputerTakeoverMiddleware / Gateway computer 路由更新会话状态
+```
+
+工具装配入口在 `deerflow/tools/tools.py`：`include_computer_tools=True` 时调用 `deerflow.community.cua.tools:build_computer_tools(...)`，与搜索/抓取 provider 一样，是挂在核心装配点上的社区实现。
+
+**为什么拆成两个包**：
+
+1. **核心不放厂商特定实现**：仓库规则要求新能力优先作为可替换扩展/社区 provider，核心只保留契约、会话、策略、中间件等与具体桌面后端无关的部分。这样 `deerflow.computer` 被 middleware、工具装配、Gateway router 依赖时，不需要引入 cua-driver wheel、远程 cua-spacesd 协议或具体安装逻辑。
+2. **后端可替换**：同一个核心会话/审批/中间件框架，目前有 `local_cua_driver` 和 `remote_cua` 两个后端实现，未来可以加更多后端而不动核心。
+3. **与 sandbox 模式一致**：和 `sandbox/`（契约 + 编排）对比 `community/aio_sandbox`、`community/boxlite` 等（具体实现）是同样的分层思路，只是 CUA 的契约层叫 `computer`。
+4. **安全边界集中**：同意租约、控制器仲裁、观察不落盘、HITL 配置检查、本地驱动拒绝策略这些安全不变量必须对所有后端统一生效，所以放在核心层 `computer/`；而 cua-driver 的安装校验、远程协议、MCP 冲突检测等和具体 provider 绑定的内容留在 `community/cua/`。
+
+一句话：`deerflow/computer` 负责"Computer Use 怎么安全地管会话、租约、审批和注入观察"，`community/cua` 负责"具体用哪个桌面后端来观察和操作"。
+
 ### 3.3 工具面
 
 `build_computer_tools()`（[`community/cua/tools.py`](../backend/packages/harness/deerflow/community/cua/tools.py)）动态生成：
@@ -982,6 +1038,56 @@ flowchart LR
   - 拿 `host.start()` 返回的 socket 路径，连 `sdk.CuaDriver.connect(...)`，调 `list_tools_json()` 校验必需工具；
   - `capabilities = BackendCapabilities(human_input=False, stream=False)`：本机模式没有浏览器实时流和接管输入，人工直接操作宿主桌面；
   - 动作/观察前按平台 PID 发现（macOS `lsappinfo` + `ps`、Linux `/proc` 等）过滤到 manifest 允许的应用，只列/操作这些窗口。
+
+#### 3.6.1 后端实现清单、新增后端步骤与开源可替换生态
+
+##### （1）仓库内的 backend 实现清单
+
+`computer_use.backend` 的类型是 `Literal["remote_cua", "local_cua_driver"]`（`config/computer_use_config.py:139`），工厂 `create_computer_backend()`（`community/cua/__init__.py`）也只分发这两个分支，没有第三个 Community 包：
+
+| backend 值 | 实现类 | 位置 | 说明 |
+| --- | --- | --- | --- |
+| `remote_cua`（默认） | `CuaRemoteBackend` | `community/cua/remote_backend.py` | 通过 HTTP JSON-RPC 调外部桌面运行时：只调用 `GET /health`、`POST/DELETE /mcp` 和 8 个驱动工具（`list_windows`、`get_window_state`、`get_desktop_state`、`click`、`type_text`、`press_key`、`scroll`、`drag`）。运行时可复用 `docker/desktop-bridge/` 自建镜像（MIT 包：Firefox ESR + Xvfb + AT-SPI + cua-driver + Starlette bridge），或第三方 `cua-spacesd` 等兼容该调用面的运行时 |
+| `local_cua_driver` | `CuaLocalDriverBackend` | `community/cua/local_backend.py` | 在 Gateway 本机通过有界子进程内嵌运行 `cua-driver`，控制本机桌面；仅限单用户本地模式、非生产、单 Gateway 进程，需配置 `local_driver.apps` 白名单 |
+| （仅测试） | `FakeComputerBackend` | `computer/fake.py` | 单测用假后端，不可通过配置启用 |
+
+两个生产后端都继承 `community/cua/driver_calls.py` 的 `CuaDriverBackend`，共享工具名白名单、参数/结果解析、错误码映射和 effect 归一化。注意实际上对 `remote_cua` 来说，仓库内置的 `desktop-bridge` 镜像是"运行时侧"的一种实现，`cua-spacesd` 是第三方运行时；它们对 DeerFlow 都用同一个 `remote_cua` 后端，只是远端的提供方不同。
+
+##### （2）若要在仓库中新增第三个 CUA 后端
+
+目前没有扩展注册机制（`ExtensionRegistry` 里没有 computer backend 注册项），需要改代码：
+
+1. 在 `ComputerUseConfig.backend` 的 `Literal` 加入新值，并加对应配置段（`config/computer_use_config.py`）；
+2. 写一个 `ComputerBackend` 子类（实现 `open` / `close` / `observe` / `act` / `capture_frame` / `dispatch_human_input`，契约见 `computer/backend.py`）；
+3. 在 `community/cua/__init__.py` 的 `create_computer_backend()` 增加分支；
+4. 在 `community/cua/status.py` 的 `computer_setup_status()` / `readiness_blockers()` 增加就绪检查与 blocker；
+5. 视需要更新 `community/cua/tools.py`、`computer/policy.py`（本地/远程拒绝策略）和前端能力中心文案。
+
+如果只是想接入另一个桌面运行时，优先让它兼容桌面 bridge 的调用面（`/health` + `/mcp` + 8 个工具 + session header 行为），就能直接复用 `remote_cua`，不用改 DeerFlow 代码。
+
+##### （3）仓库外可参考的开源桌面驱动 / Computer Use 实现
+
+DeerFlow 只内置了基于 `cua-driver` 的两个后端，但开源生态里还有不少可作为第三后端实现或远程运行时参考的项目（**都不是 drop-in**，需要按上文写 `ComputerBackend` 适配，或封装成兼容 8 工具调用面的运行时）：
+
+| 项目 | 许可/语言 | 路径与定位 |
+| --- | --- | --- |
+| Microsoft Hybrid Computer Use (HCU) | MIT，Go 核心 + Python SDK（内部用 pyautogui） | 原生无障碍后端：Windows UIA/FlaUI、Linux AT-SPI2、macOS AXUIElement/ScreenCaptureKit；以 MCP server 形式提供 `AX`（无障碍树读写带 ref）与 `GUI`（截图 + 鼠标键盘）两类工具，支持批量动作和 diff；设计目标是比 cua-driver 更强的无障碍优先、像素回退 |
+| Agent S / S2 / S3（Simular） | Apache-2.0，Python | 分层规划 + grounding 模型，动作执行底层用 pyautogui；面向 OSWorld / WindowsAgentArena / AndroidWorld 等 benchmark 的开源 GUI agent 框架 |
+| UI-TARS Desktop / Agent TARS（字节） | Apache-2.0，TypeScript | 基于 UI-TARS 视觉定位模型的桌面 Agent，像素 + DOM 混合；部分资料显示仓库已归档/只读，可作为参考实现 |
+| UFO / UFO2（微软） | 开源，Python | Windows 桌面 Agent，强绑定 Windows UI Automation，偏 Office 应用场景 |
+| OpenCUA（xlang-ai） | 开源，NeurIPS 2025 Spotlight | 完整开放栈：标注工具、AgentNet 数据集、OpenCUA 模型（3B–72B）；更偏模型训练/评测而不是运行时驱动 |
+| OSWorld（xlang-ai） | Apache-2.0 | Ubuntu/Windows 虚拟机环境（基于 pyautogui 的动作 API），既是 benchmark，也常被当作远程桌面运行时的参考环境 |
+| Anthropic computer-use-demo | 开源参考实现 | X11 容器 + xdotool/scrot 的经典 Computer Use 参考实现，展示最简单的"截图 + 输入注入"循环 |
+| Vercel Agent Desktop / browser-use macos-use 等 | 开源 | 轻量 Agent 友好 CLI / 原生 macOS accessibility 封装 |
+| OmniParser（微软） | MIT | 仅做 grounding：把截图解析为结构化 UI 元素（不是驱动/actuator），需搭配动作执行层使用 |
+| 底层库 | 开源 | pyautogui（跨平台鼠标键盘）、pywinauto / Windows UIA、Linux AT-SPI2、macOS AXUIElement、xdotool / ydotool、nut-js 等，可作为自定义后端的基础积木 |
+| 通用桌面 MCP server | 开源（许可各异） | 如 `rcoscali/mcp-desktop-control`（pyautogui + UIA + AT-SPI）、`Universal-Computer-Control`（UIA/AT-SPI/OCR/模板/VLM 多级回退）、`je_auto_control`、`mac-use-mcp` 等；通常提供通用 MCP 工具面，**不能直接当作 `remote_cua`**（`remote_cua` 要求固定 8 个 driver 工具和特定的 session/MCP 协议），而且直接作为 MCP server 托管可能会绕过 DeerFlow 的同意租约、控制器仲裁和截图不落盘隔离——仓库的 `community/cua/mcp_detection.py` 正是为此对裸 `cua-driver mcp` 告警 |
+
+选型提醒：
+
+- 如果目标是"换 Driver 但保有完整的租约/审批/接管/脱敏隔离"，最省力的是**保持 `remote_cua` 协议不变**，把目标驱动器/运行时包成 bridge 风格的 `/health` + `/mcp` 8 工具服务；
+- 如果想直接复用某个开源 Agent 框架的输入/观察能力，则需要实现 DeerFlow 的 `ComputerBackend` 并处理平台权限、应用白名单、截图与无障碍文本不进 `ThreadState` 等安全不变量；
+- 注意许可证差异：`cua-driver` 是 MIT，`cua-spacesd` 是 FSL-1.1-MIT source-available，部分生态项目可能已归档或变更许可，接入前核对当前仓库状态。
 
 ### 3.7 人工接管与实时流
 
