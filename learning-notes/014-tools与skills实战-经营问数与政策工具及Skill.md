@@ -1004,7 +1004,7 @@ version: 0.1.0
 | 插件工具构建/限制 | [`extensions/plugin_tools.py`](../backend/packages/harness/deerflow/extensions/plugin_tools.py) |
 | 插件注册校验 | [`extensions/registry.py`](../backend/packages/harness/deerflow/extensions/registry.py) `plugin()` |
 | 扩展 API 数据结构 | [`extension-api/deerflow_extension_api/plugins.py`](../backend/packages/extension-api/deerflow_extension_api/plugins.py) `ModelTool`、`PluginContribution`、`ToolContext`、`PluginToolResult` |
-| 插件工具示例 | [`examples/deerflow-extension-jev-classify`](../examples/deerflow-extension-jev-classify/deerflow_extension_jev_classify/__init__.py)、[`examples/deerflow-extension-bookmarks`](../examples/deerflow-extension-bookmarks/deerflow_extension_bookmarks/__init__.py) |
+| 插件工具示例 | [`deerflow-extension-jev-classify`](https://github.com/deer-flow/deerflow-extension-jev-classify)（已迁至独立仓库）、[`examples/deerflow-extension-bookmarks`](../examples/deerflow-extension-bookmarks/deerflow_extension_bookmarks/__init__.py) |
 | Skill 元数据解析/校验 | [`skills/frontmatter.py`](../backend/packages/harness/deerflow/skills/frontmatter.py)、[`skills/validation.py`](../backend/packages/harness/deerflow/skills/validation.py)、[`skills/parser.py`](../backend/packages/harness/deerflow/skills/parser.py) |
 | Skill 发现与索引 | [`skills/catalog.py`](../backend/packages/harness/deerflow/skills/catalog.py)、[`skills/describe.py`](../backend/packages/harness/deerflow/skills/describe.py) |
 | Skill 激活中间件 | [`agents/middlewares/skill_activation_middleware.py`](../backend/packages/harness/deerflow/agents/middlewares/skill_activation_middleware.py) |

@@ -297,7 +297,7 @@ config.yaml（运维写的 use: 模块路径:符号名）
 
 ### 4.7 Extension Registry：其他形态的 provider 注册
 
-`plugins:` 扩展机制几乎是"可扩展 provider"的通用入口：`ExtensionRegistry` 除 `knowledge_provider` 外还支持 `run_event_store`（事件存储 backend）、`workspace_search`（唯一异步 search 实现）、`middlewares`、`document_converter`、browser module、run-event store、authz/guardrails 等注册（不同能力有各自校验规则，如 workspace search 要求唯一的异步 `search` 方法）。启动时注册一次，运行期通过 `get_loaded_extensions()` / `resolve_run_extensions(context)` 读取。
+`plugins:` 扩展机制是“可扩展 provider”的通用入口之一：`ExtensionRegistry` 支持注册 `knowledge_provider`（知识库）、`workspace_search`（唯一异步 search 实现）、`run_event_store`（事件存储 backend）、`document_converter`（通过 `registry.capability(DocumentConverterRegistry)` 句柄）、`middlewares`、`task_lifecycle`、`system_model_observer`、`agent_assembly_observer`、`context_compaction_observer`、`service`、`routers` 以及 full-stack `plugin`（含浏览器模块/资产、`BackendAction`、`ModelTool`）；不同能力有各自校验规则（如 workspace search 要求唯一的异步 `search` 方法）。注意：`authz`、`guardrails`、模型、工具、沙箱等核心 provider 是通过 `config.yaml` 各自的 `use:` 字段挂载的，不经过 `ExtensionRegistry`。扩展在启动期注册一次，运行期通过 `get_loaded_extensions()` / `resolve_run_extensions(context)` 读取。
 
 ### 4.8 加载方式对比
 

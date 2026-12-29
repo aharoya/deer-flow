@@ -670,16 +670,6 @@ flowchart TB
 
 两个后端都继承 [`driver_calls.py`](../backend/packages/harness/deerflow/community/cua/driver_calls.py) 的 `CuaDriverBackend`，共享工具名白名单、参数/结果解析、PNG 尺寸解析、错误码映射和 effect 归一化。
 
-`ComputerBackend` 抽象接口（[`computer/backend.py`](../backend/packages/harness/deerflow/computer/backend.py)）：
-
-- `open()` / `close()`
-- `observe(ObserveRequest) -> Observation`
-- `act(ActionRequest) -> ActionOutcome`
-- `capture_frame() -> Frame`
-- `dispatch_human_input(HumanInputEvent)`
-
-两个后端都继承 [`driver_calls.py`](../backend/packages/harness/deerflow/community/cua/driver_calls.py) 的 `CuaDriverBackend`，共享工具名白名单、参数/结果解析、PNG 尺寸解析、错误码映射和 effect 归一化。
-
 #### 3.2.1 包边界：`deerflow/computer` 与 `community/cua` 为什么拆成两个包
 
 两者是同一套 Computer Use 能力的**两层**：`deerflow/computer/` 是框架核心的通用运行时契约与控制机制，`community/cua/` 是可替换的社区 CUA 后端与工具实现。

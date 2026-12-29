@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/contracts/artifact_envelope.v1.schema.json",
+  "title": "Artifact Envelope v1",
+  "type": "object",
+  "required": ["schema_version", "title", "items"],
+  "properties": {
+    "schema_version": { "const": 1, "type": "integer" },
+    "title": { "type": "string", "minLength": 1, "maxLength": 50 },
+    "items": {
+      "type": "array",
+      "maxItems": 3,
+      "items": { "$ref": "#/$defs/item" }
+    }
+  },
+  "$defs": {
+    "item": {
+      "type": "object",
+      "required": ["id", "text"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z0-9]{4}$" },
+        "text": { "type": "string", "minLength": 1, "maxLength": 20 }
+      },
+      "additionalProperties": false
+    }
+  }
+}

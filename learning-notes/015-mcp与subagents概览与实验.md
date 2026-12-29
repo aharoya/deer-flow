@@ -479,9 +479,9 @@ max_live_items?, max_running_items?, continuation?
 | [`interceptors.py`](../backend/packages/harness/deerflow/mcp/interceptors.py) | 工具调用拦截器链：OAuth、agent_auth、user_auth、context headers、自定义拦截器 |
 | [`oauth.py`](../backend/packages/harness/deerflow/mcp/oauth.py) / [`oauth_store.py`](../backend/packages/harness/deerflow/mcp/oauth_store.py) | MCP OAuth 客户端与 token 存储/刷新 |
 | [`agent_auth.py`](../backend/packages/harness/deerflow/mcp/agent_auth.py) | 部署级 agent 授权（grant）与动态策略 |
-| [`user_auth.py`](../backend/packages/harness/deerflow/mcp/user_auth.py) / [`user_scoped_auth.py`](../backend/packages/harness/deerflow/mcp/user_scoped_auth.py) | 每用户认证（header / stdio env），凭据按用户隔离 |
+| [`interceptors.py`](../backend/packages/harness/deerflow/mcp/interceptors.py) / [`user_scoped_auth.py`](../backend/packages/harness/deerflow/mcp/user_scoped_auth.py) | 每用户认证（header / stdio env），凭据按用户隔离（`user_auth` 在拦截器链中实现） |
 | [`user_config.py`](../backend/packages/harness/deerflow/mcp/user_config.py) / [`user_tools.py`](../backend/packages/harness/deerflow/mcp/user_tools.py) / [`personal_access.py`](../backend/packages/harness/deerflow/mcp/personal_access.py) | 个人 MCP 配置的加载、授权、工具发现 |
-| [`headers_from_context.py`](../backend/packages/harness/deerflow/mcp/headers_from_context.py) / [`headers.py`](../backend/packages/harness/deerflow/mcp/headers.py) / [`context_headers.py`](../backend/packages/harness/deerflow/mcp/context_headers.py) | 从运行上下文注入请求头，header 覆盖与大小写处理 |
+| [`headers.py`](../backend/packages/harness/deerflow/mcp/headers.py) / [`context_headers.py`](../backend/packages/harness/deerflow/mcp/context_headers.py) / [`interceptors.py`](../backend/packages/harness/deerflow/mcp/interceptors.py) | 从运行上下文注入请求头，header 覆盖与大小写处理（`headers_from_context` 在拦截器链中实现） |
 | [`config_normalization.py`](../backend/packages/harness/deerflow/mcp/config_normalization.py) | 配置归一化（传输类型别名、旧字段兼容等） |
 | [`personal_network.py`](../backend/packages/harness/deerflow/mcp/personal_network.py) | 个人 MCP 访问内网地址的权限校验 |
 | [`browser_oauth.py`](../backend/packages/harness/deerflow/mcp/browser_oauth.py) | 浏览器 OAuth 流程辅助 |

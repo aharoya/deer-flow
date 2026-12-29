@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "description": "Cross-language contract fixture: the backend parser and the frontend display parser must agree on reserved slash commands and the skill-name grammar.",
+  "reserved_slash_skill_names": ["agent", "help", "memory", "new", "status"],
+  "skill_name_pattern": "^/([a-z0-9]+(?:-[a-z0-9]+)*)(?:\\s+|$)"
+}
